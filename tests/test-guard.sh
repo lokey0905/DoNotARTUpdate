@@ -97,6 +97,8 @@ setup() {
 }
 
 run() {
+  # Focused local reruns can select a subset by function name.
+  if [ -n "${TEST_FILTER:-}" ] && [[ ! "$2" =~ $TEST_FILTER ]]; then return 0; fi
   TOTAL=$((TOTAL + 1))
   # Each test gets a fresh process and a sandbox containing only synthetic files.
   local rc
@@ -153,16 +155,17 @@ draft_sessions() {
   assert_eq "$G_BUSY" 3
   assert_eq "$G_PENDING" ''
   [ ! -s "$CASE_DIR/calls" ]
-  grep -q '\[監控中\] ART 使用出廠版本，目前沒有待套用的 ART 更新' "$G_MODULE/module.prop"
+  grep -q '監控中｜ART 330443060（原廠）.*待辨識 2 項' "$G_MODULE/module.prop"
   grep -q '\[準備中\] 2 筆' "$G_STATE/guard.log"
   G_READONLY=1
   guard_user_report > "$CASE_DIR/report"
   grep -q '目前使用出廠版本' "$CASE_DIR/report"
-  expect_fail grep -qE '準備中|待辨識' "$G_MODULE/module.prop" "$CASE_DIR/report"
+  grep -q '待辨識：2 項' "$CASE_DIR/report"
+  grep -q '非 ART 更新：0 批' "$CASE_DIR/report"
   draft_with_pending
   guard_user_report > "$CASE_DIR/pending-report"
   grep -q '待套用的 ART 更新：.*100' "$CASE_DIR/pending-report"
-  expect_fail grep -qE '準備中|待辨識' "$CASE_DIR/pending-report"
+  grep -q '待辨識：2 項' "$CASE_DIR/pending-report"
 }
 draft_standalone() {
   draft_setup
@@ -250,9 +253,9 @@ startup_query_threshold() {
   for attempt in 1 2 3 4; do
     expect_fail guard_cycle
     if [ "$attempt" -lt 3 ]; then
-      grep -q "\[等待系統服務\].*30 秒後重試（$attempt/3）" "$G_MODULE/module.prop"
+      grep -q "等待系統服務.*30 秒後重試（$attempt/3）" "$G_MODULE/module.prop"
     else
-      grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+      grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
       assert_eq "$G_STARTUP_WAIT" 0
     fi
   done
@@ -269,11 +272,11 @@ startup_query_recovery() {
   guard_cycle
   assert_eq "$G_STARTUP_WAIT" 0
   assert_eq "$G_STARTUP_FAILURES" 0
-  grep -q '\[監控中\]' "$G_MODULE/module.prop"
+  grep -q '監控中｜ART' "$G_MODULE/module.prop"
   # Later failures must not get a new startup grace period.
   QUERY_FAIL=1
   expect_fail guard_cycle
-  grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
   [ ! -s "$CASE_DIR/calls" ]
 }
 startup_parse_immediate() {
@@ -283,11 +286,11 @@ startup_parse_immediate() {
   expect_fail guard_cycle
   assert_eq "$G_SCAN_ERROR" parse
   assert_eq "$G_STARTUP_WAIT" 0
-  grep -q '\[無法確認狀態\].*解析失敗' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態.*解析失敗' "$G_MODULE/module.prop"
   [ ! -e "$G_STATE/query-error.log" ]
   QUERY_FAIL=1
   expect_fail guard_cycle
-  grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
   [ ! -s "$CASE_DIR/calls" ]
 }
 startup_other_immediate() {
@@ -296,14 +299,14 @@ startup_other_immediate() {
   expect_fail guard_cycle
   assert_eq "$G_SCAN_ERROR" other
   assert_eq "$G_STARTUP_WAIT" 0
-  grep -q '\[無法確認狀態\].*synthetic temp failure' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態.*synthetic temp failure' "$G_MODULE/module.prop"
   [ ! -s "$CASE_DIR/calls" ]
 }
 startup_manual_error() {
   QUERY_FAIL=1
   expect_fail guard_cycle
   assert_eq "$G_STARTUP_WAIT" 0
-  grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
   [ ! -s "$CASE_DIR/calls" ]
 }
 query_stderr_recorded() {
@@ -311,7 +314,7 @@ query_stderr_recorded() {
   guard_dump() { cat "$CASE_DIR/pending"; printf 'SecurityException: synthetic denial\n' >&2; }
   expect_fail guard_cycle
   assert_eq "$G_SCAN_ERROR" query
-  grep -q '\[等待系統服務\]' "$G_MODULE/module.prop"
+  grep -q '等待系統服務' "$G_MODULE/module.prop"
   grep -qx 'exit_code=0' "$G_STATE/query-error.log"
   grep -qx 'SecurityException: synthetic denial' "$G_STATE/query-error.log"
   grep -qx 'boot=boot-1' "$G_STATE/query-error.log"
@@ -322,7 +325,7 @@ query_stdout_recorded() {
   guard_dump() { printf "*** SERVICE 'package' DUMP TIMEOUT (25000ms) EXPIRED ***\n"; }
   expect_fail guard_cycle
   assert_eq "$G_SCAN_ERROR" query
-  grep -q '\[等待系統服務\]' "$G_MODULE/module.prop"
+  grep -q '等待系統服務' "$G_MODULE/module.prop"
   grep -Fq "*** SERVICE 'package' DUMP TIMEOUT (25000ms) EXPIRED ***" "$G_STATE/query-error.log"
   [ ! -s "$CASE_DIR/calls" ]
 }
@@ -358,7 +361,7 @@ query_log_directory() {
   QUERY_FAIL=1
   expect_fail guard_cycle
   [ -z "$(find "$G_STATE/query-error.log" -type f)" ]
-  grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
   [ ! -s "$CASE_DIR/calls" ]
 }
 service_startup_setup() {
@@ -409,9 +412,9 @@ startup_service_loop() {
   assert_eq "$(cat "$CASE_DIR/service-count")" 5
   assert_eq "$(wc -l < "$CASE_DIR/service-sleeps" | tr -d ' ')" 5
   expect_fail grep -qv '^30$' "$CASE_DIR/service-sleeps"
-  assert_eq "$(grep -c '\[等待系統服務\]' "$CASE_DIR/service-descriptions")" 2
-  assert_eq "$(grep -c '\[無法確認狀態\]' "$CASE_DIR/service-descriptions")" 2
-  assert_eq "$(grep -c '\[監控中\]' "$CASE_DIR/service-descriptions")" 1
+  assert_eq "$(grep -c '等待系統服務' "$CASE_DIR/service-descriptions")" 2
+  assert_eq "$(grep -c '無法確認 ART 狀態' "$CASE_DIR/service-descriptions")" 2
+  assert_eq "$(grep -c '監控中｜ART' "$CASE_DIR/service-descriptions")" 1
   # The ready query runs every loop; its failure always forces a full scan.
   assert_eq "$(sort -u "$CASE_DIR/service-calls")" 'list staged-sessions --only-ready --only-sessionid --only-parent'
   assert_eq "$(wc -l < "$CASE_DIR/service-calls" | tr -d ' ')" 5
@@ -422,7 +425,7 @@ startup_once_mode() {
   assert_eq "$(cat "$CASE_DIR/service-count")" 1
   [ ! -e "$CASE_DIR/service-sleeps" ]
   assert_eq "$(wc -l < "$CASE_DIR/service-calls" | tr -d ' ')" 1
-  grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+  grep -q '無法確認 ART 狀態' "$G_MODULE/module.prop"
 }
 service_ready_setup() {
   service_startup_setup
@@ -507,6 +510,7 @@ child_session_heading() {
 }
 samsung_active_sessions() {
   SNAPSHOT="$ROOT/tests/fixtures/pending-art-samsung.dumpsys"
+  sed -e '/^  Session ID: 100$/,+1d' -e '/^  Active Session 100:/,/^Finalized install sessions:/{ /^Finalized install sessions:/!d; }' "$SNAPSHOT" > "$CASE_DIR/factory"
   guard_scan
   assert_eq "$G_ART_STATE" factory
   assert_eq "$G_PENDING" ' 100'
@@ -523,6 +527,7 @@ samsung_broken_child() {
 }
 wrapped_child_sessions() {
   SNAPSHOT="$ROOT/tests/fixtures/pending-art-wrapped-children.dumpsys"
+  sed -e '/^  Session ID: 100$/,+1d' -e '/^  Active Session 100:/,/^Finalized install sessions:/{ /^Finalized install sessions:/!d; }' "$SNAPSHOT" > "$CASE_DIR/factory"
   guard_scan
   assert_eq "$G_ART_STATE" factory
   assert_eq "$G_PENDING" ' 100'
@@ -885,13 +890,15 @@ stats_empty() {
 }
 stats_confirmed_cancel() {
   SNAPSHOT="$CASE_DIR/pending"
+  date() { printf '%s\n' '2026-12-20 04:05:06 +0800'; }
   guard_cycle
   guard_stats_load 100
   assert_eq "$S_COUNT" 1
   assert_eq "$S_SEEN" 1
   assert_eq "$S_ID" 100
   [ -n "$S_LAST" ]
-  grep -q '^description=.*本次開機成功取消 1 次.*最後成功取消：' "$G_MODULE/module.prop"
+  assert_eq "$(LC_ALL=C grep '^description=' "$G_MODULE/module.prop")" \
+    'description=🟢 監控中｜ART 330443060（原廠）｜🛡 本次開機攔截 1 批｜最近 12/20 04:05'
   saved="$S_LAST"
   guard_cycle
   guard_stats_load
@@ -901,29 +908,32 @@ stats_confirmed_cancel() {
 stats_duplicate() {
   NOW='2026-11-06 10:34:59 +0800'
   date() { printf '%s\n' "$NOW"; }
-  guard_stats_update 100
+  guard_stats_update 100 verified 1
   NOW='2026-11-06 10:40:00 +0800'
-  guard_stats_update 100
+  guard_stats_update 100 verified 1
   guard_stats_load
   assert_eq "$S_COUNT" 1
   assert_eq "$S_LAST" '2026-11-06 10:34:59 +0800'
-  guard_stats_update 101
+  guard_stats_update 101 verified 1
   guard_stats_load
   assert_eq "$S_COUNT" 2
   assert_eq "$S_ID" 101
   assert_eq "$S_LAST" "$NOW"
 }
 stats_new_boot() {
-  guard_stats_update 100
+  guard_stats_update 100 verified 1
+  guard_stats_load
+  saved="$S_LAST"
   G_BOOT=boot-2
   guard_stats_load
   assert_eq "$S_COUNT" 0
   assert_eq "$S_LAST" ''
-  guard_stats_update
-  assert_eq "$(cat "$G_STATE/interceptions.state")" 'v1|boot-2'
-  guard_stats_update 100
+  assert_eq "$S_TOTAL" 1
+  assert_eq "$S_ALL_LAST" "$saved"
+  guard_stats_update 100 verified 1
   guard_stats_load
   assert_eq "$S_COUNT" 1
+  assert_eq "$S_TOTAL" 2
 }
 stats_unconfirmed() {
   SNAPSHOT="$CASE_DIR/pending"
@@ -941,13 +951,17 @@ stats_failed_command() {
     echo Failure
     return 1
   }
-  guard_cycle
+  expect_fail guard_cycle
+  expect_fail grep -q '取消完成' "$G_STATE/guard.log"
+  grep -q '|rejected$' "$G_STATE/interceptions.state"
   guard_stats_load
   assert_eq "$S_COUNT" 0
 }
 stats_changed_art() {
   SNAPSHOT="$ROOT/tests/fixtures/pending-art-samsung.dumpsys"
-  guard_cycle
+  expect_fail guard_cycle
+  expect_fail grep -q '取消完成' "$G_STATE/guard.log"
+  grep -q '|changed$' "$G_STATE/interceptions.state"
   guard_stats_load
   assert_eq "$S_COUNT" 0
 }
@@ -958,13 +972,13 @@ stats_corrupt() {
   grep -qx 'install-abandon 100' "$CASE_DIR/calls"
   expect_fail guard_stats_load
   assert_eq "$(cat "$G_STATE/interceptions.state")" invalid
-  grep -q '成功取消紀錄無法讀取' "$G_MODULE/module.prop"
+  grep -q '攔截統計異常' "$G_MODULE/module.prop"
 }
 stats_atomic_failure() {
-  guard_stats_update 100
+  guard_stats_update 100 verified 1
   cp "$G_STATE/interceptions.state" "$CASE_DIR/history-before"
   mv() { return 1; }
-  expect_fail guard_stats_update 101
+  expect_fail guard_stats_update 101 verified 1
   cmp "$CASE_DIR/history-before" "$G_STATE/interceptions.state"
   for file in "$G_STATE"/interceptions.*; do
     assert_eq "$file" "$G_STATE/interceptions.state"
@@ -977,8 +991,8 @@ stats_readonly_report() {
   G_READONLY=1
   guard_user_report > "$CASE_DIR/report"
   grep -q '目前使用出廠版本' "$CASE_DIR/report"
-  grep -q '本次開機成功取消 0 次；最後成功取消：尚無' "$CASE_DIR/report"
-  expect_fail guard_stats_update 100
+  grep -q '本次開機：0 批｜累計：0 批' "$CASE_DIR/report"
+  expect_fail guard_stats_update 100 verified 1
   [ ! -e "$G_STATE/interceptions.state" ]
   [ ! -s "$CASE_DIR/calls" ]
   cmp "$G_MODULE/module.prop" "$CASE_DIR/prop-before"
@@ -1023,7 +1037,7 @@ same_version_copy() {
   [ ! -s "$CASE_DIR/calls" ]
   [ ! -e "$G_STATE/restore.state" ]
   assert_eq "$(guard_hash "$G_ACTIVE_PATH")" "$hash"
-  grep -q 'ART 與出廠同版本' "$G_MODULE/module.prop"
+  grep -q 'ART 330443060（同版本副本）' "$G_MODULE/module.prop"
   expect_fail guard_target
   expect_fail action_fallback
   assert_eq "$CONFIRM_COUNT" 0
@@ -1272,12 +1286,331 @@ input_unavailable() {
   expect_fail action_confirm_real 'test no input'
 }
 
+stats_migrate_v1() {
+  printf 'v1|boot-1\n100|2026-12-13 00:41:06 +0800\n101|2026-12-13 05:01:00 +0800\n' > "$G_STATE/interceptions.state"
+  cp "$G_STATE/interceptions.state" "$CASE_DIR/original"
+  guard_stats_load 101
+  assert_eq "$S_COUNT:$S_TOTAL:$S_SEEN" '2:2:1'
+  guard_stats_update 101 verified 99
+  cmp "$G_STATE/interceptions.state" "$CASE_DIR/original"
+  G_BOOT=boot-2
+  SNAPSHOT="$CASE_DIR/factory"
+  guard_cycle
+  grep -q '本次開機攔截 0 批｜最近 12/13 05:01' "$G_MODULE/module.prop"
+  cmp "$G_STATE/interceptions.state" "$CASE_DIR/original"
+  guard_stats_update 102 verified 20
+  guard_stats_load
+  assert_eq "$S_COUNT:$S_TOTAL" '1:3'
+  guard_history_report > "$CASE_DIR/history"
+  grep -q '交易 ID 101｜同批項目數：舊版未記錄' "$CASE_DIR/history"
+  grep -q '交易 ID 102｜同批 20 項（含 ART）' "$CASE_DIR/history"
+}
+stats_history_limit() {
+  local id
+  for id in 100 101 102 103 104 105 106; do
+    guard_stats_update "$id" verified 4
+  done
+  guard_stats_update 100 verified 5
+  guard_stats_update 107 pending 3
+  guard_stats_update 107 query 3
+  guard_stats_load 100
+  assert_eq "$S_COUNT:$S_TOTAL:$S_SEEN" '7:7:1'
+  guard_history_report > "$CASE_DIR/history"
+  assert_eq "$(grep -c '交易 ID' "$CASE_DIR/history")" 5
+  assert_eq "$(grep -c '已驗證攔截' "$CASE_DIR/history")" 4
+  assert_eq "$(grep -c '複查失敗' "$CASE_DIR/history")" 1
+  assert_eq "$(sed -n 's/^  交易 ID \([0-9]*\).*/\1/p' "$CASE_DIR/history" | tr '\n' ' ')" '107 106 105 104 103 '
+  G_BOOT=boot-2
+  guard_stats_update 100 still_live 3
+  guard_stats_load
+  assert_eq "$S_COUNT:$S_TOTAL" '0:7'
+  guard_stats_update 100 verified 3
+  guard_stats_load
+  assert_eq "$S_COUNT:$S_TOTAL" '1:8'
+  guard_history_report > "$CASE_DIR/history"
+  assert_eq "$(grep -c '交易 ID 100' "$CASE_DIR/history")" 1
+}
+stats_broken_history() {
+  guard_stats_update 100 verified 3
+  sed '$d' "$G_STATE/interceptions.state" > "$CASE_DIR/truncated"
+  cp "$CASE_DIR/truncated" "$G_STATE/interceptions.state"
+  expect_fail guard_stats_load
+  expect_fail guard_stats_update 101 verified 2
+  cmp "$CASE_DIR/truncated" "$G_STATE/interceptions.state"
+  guard_history_report > "$CASE_DIR/history"
+  grep -q '攔截統計無法讀取' "$CASE_DIR/history"
+  expect_fail grep -q '累計：0' "$CASE_DIR/history"
+  # A plausible-looking history row must agree with the success index.
+  printf 'event|boot-1|100|2019-12-13 01:02:03 +0800|3|verified\n' >> "$G_STATE/interceptions.state"
+  expect_fail guard_stats_load
+}
+stats_retry() {
+  SNAPSHOT="$CASE_DIR/pending"
+  CANCEL_BEHAVIOR=stuck
+  expect_fail guard_cycle
+  grep -q '攔截未確認' "$G_MODULE/module.prop"
+  grep -q '|still_live$' "$G_STATE/interceptions.state"
+  expect_fail grep -q '取消完成' "$G_STATE/guard.log"
+  CANCEL_BEHAVIOR=complete
+  guard_cycle
+  guard_history_report > "$CASE_DIR/history"
+  assert_eq "$(grep -c '交易 ID 100' "$CASE_DIR/history")" 1
+  grep -q '本次開機：1 批｜累計：1 批' "$CASE_DIR/history"
+  grep -q '已驗證攔截' "$CASE_DIR/history"
+  grep -q '正在確認取消結果' "$G_STATE/guard.log"
+}
+stats_pending_reread_failure() {
+  SNAPSHOT="$CASE_DIR/pending"
+  guard_dump() {
+    if [ -f "$CASE_DIR/cancelled" ]; then
+      grep -q '正在確認取消結果' "$G_MODULE/module.prop" || return 4
+      cp "$G_STATE/interceptions.state" "$CASE_DIR/in-flight"
+      return 124
+    fi
+    cat "$SNAPSHOT"
+  }
+  expect_fail guard_cycle
+  grep -q '|pending$' "$CASE_DIR/in-flight"
+  grep -q '|query$' "$G_STATE/interceptions.state"
+  guard_stats_load
+  assert_eq "$S_COUNT:$S_TOTAL" '0:0'
+  expect_fail grep -q '取消完成' "$G_STATE/guard.log"
+}
+stats_reclassified_live() {
+  SNAPSHOT="$CASE_DIR/pending"
+  sed 's/appPackageName=com.google.android.art/appPackageName=com.google.android.media/' "$SNAPSHOT" > "$CASE_DIR/factory"
+  expect_fail guard_cycle
+  assert_eq "$G_PENDING" ''
+  assert_eq "$G_OTHER_READY" 1
+  guard_stats_load
+  assert_eq "$S_TOTAL" 0
+  grep -q '|still_live$' "$G_STATE/interceptions.state"
+}
+stats_unclear_response() {
+  SNAPSHOT="$CASE_DIR/pending"
+  guard_command() { touch "$CASE_DIR/cancelled"; printf 'Success\nException\n'; }
+  expect_fail guard_cycle
+  guard_stats_load
+  assert_eq "$S_TOTAL" 0
+  grep -q '|rejected$' "$G_STATE/interceptions.state"
+}
+
+stats_applied_history() {
+  SNAPSHOT="$CASE_DIR/pending"
+  sed '/Historical install sessions:/a\  Session 100:\n    mFinalMessage=null mSess\n    ionApplied=true mSessionReady=false' "$ROOT/tests/fixtures/state1-factory-art.dumpsys" |
+    sed "s|/system/apex|$G_FACTORY_ROOTS|g" > "$CASE_DIR/factory"
+  expect_fail guard_cycle
+  assert_eq "$G_VERIFY" applied
+  guard_stats_load
+  assert_eq "$S_TOTAL" 0
+  grep -q '|applied$' "$G_STATE/interceptions.state"
+}
+stats_apex_staged() {
+  SNAPSHOT="$CASE_DIR/pending"
+  sed '/APEX session state:/a\  Session ID: 100\n    State: STAGED' "$ROOT/tests/fixtures/state1-factory-art.dumpsys" |
+    sed "s|/system/apex|$G_FACTORY_ROOTS|g" > "$CASE_DIR/factory"
+  expect_fail guard_cycle
+  assert_eq "$G_VERIFY" live
+  guard_stats_load
+  assert_eq "$S_TOTAL" 0
+}
+stats_historical_abandon() {
+  SNAPSHOT="$CASE_DIR/pending"
+  sed '/Historical install sessions:/a\  Session 100:\n    mDestroyed=true mFinalStatus=-115 mFinalMessage=Session was abandoned\n    mSessionReady=true mSessionApplied=false' "$ROOT/tests/fixtures/state1-factory-art.dumpsys" |
+    sed "s|/system/apex|$G_FACTORY_ROOTS|g" > "$CASE_DIR/factory"
+  guard_cycle
+  assert_eq "$G_VERIFY" gone
+  guard_stats_load
+  assert_eq "$S_TOTAL" 1
+}
+stats_only_child_live() {
+  SNAPSHOT="$CASE_DIR/pending"
+  sed -e '/^  Session 100:/,/^  Session 101:/{ /^  Session 101:/!d; }' \
+    -e 's/mParentSessionId=100/mParentSessionId=-1/' \
+    -e 's/appPackageName=com.google.android.art/appPackageName=com.google.android.media/' \
+    -e '/Session ID: 100/,+1d' "$SNAPSHOT" > "$CASE_DIR/factory"
+  expect_fail guard_cycle
+  assert_eq "$G_VERIFY" live
+  guard_stats_load
+  assert_eq "$S_TOTAL" 0
+}
+status_last_check() {
+  SNAPSHOT="$CASE_DIR/factory"
+  NOW='2026-12-20 02:00:00 +0800'
+  date() { printf '%s\n' "$NOW"; }
+  guard_cycle
+  [ ! -e "$G_STATE/last-scan.state" ]
+  G_BACKGROUND=1
+  guard_cycle
+  grep -Fxq "boot-1|$NOW" "$G_STATE/last-scan.state"
+  cp "$G_STATE/last-scan.state" "$CASE_DIR/previous"
+  NOW='2026-12-20 02:05:00 +0800'
+  QUERY_FAIL=1
+  expect_fail guard_cycle
+  QUERY_FAIL=0
+  guard_scan 1
+  G_READONLY=1
+  guard_scan
+  cmp "$G_STATE/last-scan.state" "$CASE_DIR/previous"
+  guard_user_report > "$CASE_DIR/report"
+  grep -q '最近成功檢查：2026-12-20 02:00:00 +0800（本次開機）' "$CASE_DIR/report"
+  G_BOOT=boot-2
+  guard_history_report > "$CASE_DIR/report"
+  grep -q '本次開機尚無成功檢查' "$CASE_DIR/report"
+  G_READONLY=0
+  guard_scan
+  grep -Fxq "boot-2|$NOW" "$G_STATE/last-scan.state"
+}
+status_scan_write_error() {
+  G_BACKGROUND=1
+  SNAPSHOT="$CASE_DIR/factory"
+  guard_scan
+  cp "$G_STATE/last-scan.state" "$CASE_DIR/previous"
+  mv() { case "$*" in *last-scan.state*) return 1 ;; *) command mv "$@" ;; esac; }
+  guard_scan
+  cmp "$G_STATE/last-scan.state" "$CASE_DIR/previous"
+  grep -q '無法保存最近成功的背景檢查時間' "$G_STATE/guard.log"
+  [ -z "$(find "$G_STATE" -name 'scan.*' -type f)" ]
+}
+status_other_batches() {
+  # Three non-ART parents, one containing two children, one not ready.
+  local source="$ROOT/tests/fixtures/pending-non-art-train.dumpsys"
+  sed '/Historical install sessions:/,$d' "$source" > "$CASE_DIR/other"
+  sed -e '1d' -e '/Historical install sessions:/,$d' -e 's/20\([01]\)/30\1/g' \
+      -e 's/mStagedSessionReady=true/mStagedSessionReady=false/' "$source" >> "$CASE_DIR/other"
+  sed -e '1d' -e '/Historical install sessions:/,$d' -e 's/20\([01]\)/50\1/g' \
+      -e 's/mChildSessionIds=\[501\]/mChildSessionIds=[501, 502]/' "$source" >> "$CASE_DIR/other"
+  sed -e '1,/Session 200:/d' -e '/Historical install sessions:/,$d' -e '/Session 201:/,$!d' \
+      -e 's/201/502/g' -e 's/200/500/g' "$source" >> "$CASE_DIR/other"
+  sed '1d' "$CASE_DIR/factory" >> "$CASE_DIR/other"
+  SNAPSHOT="$CASE_DIR/other"
+  guard_cycle
+  assert_eq "$G_OTHER:$G_OTHER_READY:$G_DRAFTS" '3:2:0'
+  [ ! -s "$CASE_DIR/calls" ]
+  grep -q '非 ART 待重啟 2 批' "$G_MODULE/module.prop"
+  guard_user_report > "$CASE_DIR/report"
+  grep -q '非 ART 更新：3 批（2 批待重啟）' "$CASE_DIR/report"
+  SNAPSHOT="$CASE_DIR/factory"
+  guard_cycle
+  assert_eq "$G_OTHER:$G_OTHER_READY" '0:0'
+  expect_fail grep -q '非 ART 待重啟' "$G_MODULE/module.prop"
+}
+status_dump_stdout_failure() {
+  guard_dump() { guard_dump_real; }
+  timeout() {
+    case "$*" in
+      *installs) sed '/APEX session state:/,$d' "$CASE_DIR/pending" ;;
+      *com.google.android.art) sed -n '/APEX session state:/,$p' "$CASE_DIR/pending" ;;
+      *com.android.art) printf '%s\n' "$FAILURE" ;;
+    esac
+  }
+  G_BACKGROUND=1
+  for FAILURE in "*** SERVICE 'package' DUMP TIMEOUT (25000ms) EXPIRED ***" "Permission Denial: mock"; do
+    expect_fail guard_cycle
+    assert_eq "$G_SCAN_ERROR" query
+    grep -Fxq "$FAILURE" "$G_STATE/query-error.log"
+    [ ! -s "$CASE_DIR/calls" ]
+    [ ! -e "$G_STATE/last-scan.state" ]
+  done
+}
+status_orphan_headings() {
+  local failed
+  for failed in true false; do
+    orphan_fixture "$failed"
+    sed 's/  Session 700:/  Orphaned Child Session 700:/' "$CASE_DIR/orphan" > "$CASE_DIR/aosp"
+    SNAPSHOT="$CASE_DIR/aosp"
+    if [ "$failed" = true ]; then guard_scan; else expect_fail guard_scan; fi
+  done
+  sed '/Active install sessions:/a\Orphaned install sessions:' "$CASE_DIR/pending" > "$CASE_DIR/malformed"
+  SNAPSHOT="$CASE_DIR/malformed"
+  expect_fail guard_cycle
+  [ ! -s "$CASE_DIR/calls" ]
+}
+
+status_action_entry() {
+  # Real entry points, synthetic PM and synthetic module root. In particular
+  # Action must never refresh the service's last successful scan.
+  service_ready_setup
+  cp "$ROOT/action.sh" "$G_MODULE/action.sh"
+  guard_cleanup
+  G_STATE="$CASE_DIR/service-state"
+  guard_boot_id() { echo boot-service; }
+  guard_lock
+  G_BACKGROUND=1
+  date() { printf '%s\n' '2026-12-20 04:05:06 +0800'; }
+  SNAPSHOT="$CASE_DIR/pending"
+  guard_cycle
+  G_BACKGROUND=0
+  guard_stats_update 200 query 20
+  guard_cleanup
+  cp "$G_STATE/interceptions.state" "$CASE_DIR/previous"
+  cp "$G_STATE/last-scan.state" "$CASE_DIR/last"
+  TEST_REAL_LIB="$ROOT/lib/art-guard.sh" TEST_CASE="$CASE_DIR" bash "$G_MODULE/service.sh" --status > "$CASE_DIR/status"
+  TEST_REAL_LIB="$ROOT/lib/art-guard.sh" TEST_CASE="$CASE_DIR" bash "$G_MODULE/action.sh" > "$CASE_DIR/action"
+  grep -q '最近成功檢查：2026-12-20 04:05:06 +0800（本次開機）' "$CASE_DIR/status"
+  grep -q '本次開機：1 批｜累計：1 批' "$CASE_DIR/status"
+  grep -q '交易 ID 100｜同批 1 項（含 ART）' "$CASE_DIR/status"
+  grep -q '交易 ID 200｜同批 20 項（含 ART）' "$CASE_DIR/status"
+  grep -q '複查失敗，未確認' "$CASE_DIR/status"
+  grep -q '無需手動救援' "$CASE_DIR/action"
+  sed '/無需手動救援/d' "$CASE_DIR/action" > "$CASE_DIR/action-detail"
+  cmp "$CASE_DIR/status" "$CASE_DIR/action-detail"
+  cmp "$G_STATE/interceptions.state" "$CASE_DIR/previous"
+  cmp "$G_STATE/last-scan.state" "$CASE_DIR/last"
+  [ ! -e "$CASE_DIR/service-loop" ]
+}
+
+status_multiple_art_batches() {
+  # One three-item ART batch and a second independent ART session.
+  sed '/^  Active Session 200:/,/^  Active Session 100:/{ /^  Active Session 100:/!d; }' \
+    "$ROOT/tests/fixtures/pending-art-wrapped-children.dumpsys" > "$CASE_DIR/batch"
+  sed '/^  Active Session 100:/,/^Finalized install sessions:/{ /^Finalized install sessions:/!d; }' \
+    "$CASE_DIR/batch" > "$CASE_DIR/blank"
+  sed -n '/Session 101:/,/Historical install sessions:/{ /Historical install sessions:/!p; }' "$CASE_DIR/pending" |
+    sed -e 's/Session 101:/Session 900:/' -e 's/mParentSessionId=100/mParentSessionId=-1/' > "$CASE_DIR/single"
+  guard_dump() {
+    if ! grep -qx 'install-abandon 100' "$CASE_DIR/calls"; then
+      sed '/^Finalized install sessions:/,$d' "$CASE_DIR/batch"
+    else
+      printf 'Active install sessions:\n'
+    fi
+    if ! grep -qx 'install-abandon 900' "$CASE_DIR/calls"; then cat "$CASE_DIR/single"; fi
+    sed -n '/^Finalized install sessions:/,$p' "$CASE_DIR/blank" | sed '/^  Session ID:/,+1d'
+  }
+  guard_cycle
+  guard_stats_load
+  assert_eq "$S_COUNT:$S_TOTAL" '2:2'
+  guard_history_report > "$CASE_DIR/history"
+  grep -q '交易 ID 100｜同批 3 項（含 ART）' "$CASE_DIR/history"
+  grep -q '交易 ID 900｜同批 1 項（含 ART）' "$CASE_DIR/history"
+  assert_eq "$(grep -c '已驗證攔截' "$CASE_DIR/history")" 2
+}
+
+run 'real Action and read-only status agree without touching service time' status_action_entry
+run 'multi-item and standalone ART batches retain separate sizes' status_multiple_art_batches
+run 'v1 successes migrate without fabricating item counts' stats_migrate_v1
+run 'history is newest first, bounded, and deduplicated across retries' stats_history_limit
+run 'truncated history cannot silently reset the counters' stats_broken_history
+run 'failed retry and later success are one batch' stats_retry
+run 'failed verification query leaves no successful entry' stats_pending_reread_failure
+run 'a renamed live batch cannot count as cancelled' stats_reclassified_live
+run 'mixed response text is not confirmed success' stats_unclear_response
+run 'an applied history entry contradicts a successful command' stats_applied_history
+run 'a matching staged APEX prevents confirmation' stats_apex_staged
+run 'historical abandoned session can retain a stale ready flag' stats_historical_abandon
+run 'a surviving child prevents false confirmation' stats_only_child_live
+run 'only successful full background scans update freshness' status_last_check
+run 'failed timestamp write preserves previous check' status_scan_write_error
+run 'non-ART counts are grouped by parent and distinguish ready' status_other_batches
+run 'package-scoped dumpsys stdout errors do not disappear' status_dump_stdout_failure
+run 'orphan headers and live orphans are handled separately' status_orphan_headings
+
 run 'modern fields and terminal parent' modern_fields
 run 'missing boolean rejected' missing_flags
 run 'orphan child rejected' missing_parent
 run 'parent child list validated' missing_child_link
 run 'unresolved package rejected' unresolved_package
-run 'unnamed drafts stay busy and logged without user-facing notices' draft_sessions
+run 'unnamed drafts are shown separately from recognized ART' draft_sessions
 run 'standalone unnamed draft remains busy' draft_standalone
 run 'drafts coexist with a recognized pending ART train' draft_with_pending
 run 'only the known ART train is cancelled; drafts remain' draft_cancel_known_only
@@ -1368,7 +1701,7 @@ run 'read-only lock failure has a reason' readonly_lock_failure
 run 'old attempt counters are not successful cancellations' stats_empty
 run 'only confirmed cancellation updates module description and time' stats_confirmed_cancel
 run 'duplicate success does not increment or change time' stats_duplicate
-run 'new boot clears both count and last-success time' stats_new_boot
+run 'new boot resets session count but retains total and last success' stats_new_boot
 run 'unconfirmed cancellation does not count' stats_unconfirmed
 run 'failed command with vanished session does not count' stats_failed_command
 run 'changed ART identity does not count as interception' stats_changed_art
@@ -1408,4 +1741,5 @@ run 'real key parser accepts volume-up release' input_volume_up
 run 'real key parser cancels on volume-down release' input_volume_down
 run 'key press without release cannot confirm' input_press_only
 run 'unavailable key input cancels' input_unavailable
+[ "$TOTAL" -gt 0 ] || { printf 'No matching tests\n'; exit 1; }
 printf '%s tests passed; no device commands were executed.\n' "$TOTAL"

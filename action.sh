@@ -70,8 +70,7 @@ action_main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   guard_lock || { printf '[停止] %s\n' "$G_ERROR"; return 1; }
-  guard_stats_update || guard_log '[紀錄警告] 本次開機統計無法更新。'
-  guard_scan || { guard_description "[錯誤] $G_ERROR"; return 1; }
+  guard_scan || { guard_description "⚠️ 無法確認 ART 狀態｜$G_ERROR"; guard_history_report; return 1; }
   guard_user_report
   rc=0
   guard_verify_restore || rc=$?

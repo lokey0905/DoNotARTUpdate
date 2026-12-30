@@ -18,10 +18,11 @@ case "${1:-}" in
       exit 0
     fi
     printf '[錯誤] %s\n' "$G_ERROR"
+    [ "$1" != --status ] || guard_history_report
     exit 1
     ;;
   --once) ;;
-  '') G_STARTUP_WAIT=1 ;;
+  '') G_STARTUP_WAIT=1; G_BACKGROUND=1 ;;
   *) printf 'Unknown option: %s\n' "$1"; exit 2 ;;
 esac
 
@@ -35,8 +36,7 @@ scanned_ready=''
 while true; do
   if guard_paused; then
     if guard_lock; then
-      guard_stats_update || guard_log '[紀錄警告] 本次開機統計無法更新。'
-      guard_description '[已暫停] 不會取消或移除 ART 更新'
+      guard_description '⏸ 已暫停｜不會取消或移除 ART 更新'
     fi
     guard_cleanup
     [ "${1:-}" != --once ] || exit 0

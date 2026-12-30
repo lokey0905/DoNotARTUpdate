@@ -20,6 +20,8 @@ guard_init() {
   G_STARTUP_FAILURES=0
   G_SCAN_ERROR=''
   G_QUERY_RC=0
+  G_BACKGROUND=0
+  G_STATS_WARNING=0
 }
 
 guard_error() { G_ERROR="$*"; return 1; }
@@ -40,49 +42,50 @@ guard_log() {
 }
 
 guard_description() {
-  local tmp="$G_MODULE/module.prop.$$" message="$*" stats
-  stats=$(guard_stats_text)
-  message="$message；$stats"
+  local tmp="$G_MODULE/module.prop.$$" message="$*"
   guard_log "$message"
   [ "$G_READONLY" = 0 ] && [ -f "$G_MODULE/module.prop" ] || return 0
-  grep -Fxq "description=$message" "$G_MODULE/module.prop" && return 0
-  grep -v '^description=' "$G_MODULE/module.prop" > "$tmp" || { rm -f "$tmp"; return 1; }
+  LC_ALL=C grep -Fxq "description=$message" "$G_MODULE/module.prop" && return 0
+  LC_ALL=C grep -v '^description=' "$G_MODULE/module.prop" > "$tmp" || { rm -f "$tmp"; return 1; }
   printf 'description=%s\n' "$message" >> "$tmp" && mv -f "$tmp" "$G_MODULE/module.prop"
 }
 
 guard_stats_load() {
   local file="$G_STATE/interceptions.state" boot data
-  S_BOOT='' S_COUNT=0 S_LAST='' S_ID='' S_SEEN=0
+  S_BOOT='' S_COUNT=0 S_LAST='' S_ID='' S_SEEN=0 S_TOTAL=0 S_ALL_LAST='' S_ROWS=''
   [ ! -L "$file" ] || return 1
   [ -e "$file" ] || return 0
   [ -f "$file" ] && [ -r "$file" ] || return 1
-  boot=${G_BOOT:-$(guard_boot_id)}
+  boot=${G_BOOT:-$(guard_boot_id 2>/dev/null)} || return 1
   case "$boot" in ''|*[!a-zA-Z0-9-]*) return 1 ;; esac
-  data=$(awk -v boot="$boot" -v target="${1:-}" -f "$G_LIB/parse-stats.awk" "$file") || return 1
-  IFS='|' read -r S_BOOT S_COUNT S_LAST S_ID S_SEEN <<EOF
+  data=$(awk -v boot="$boot" -v target="${1:-}" -v mode="${2:-summary}" -f "$G_LIB/parse-stats.awk" "$file") || return 1
+  # The read-only status command has no lock: derive counters and rows from
+  # the very same snapshot even when a concurrent cancellation finishes.
+  {
+    IFS='|' read -r S_BOOT S_COUNT S_LAST S_ID S_SEEN S_TOTAL S_ALL_LAST || return 1
+    if [ "${2:-}" = detail ]; then S_ROWS=$(cat); fi
+  } <<EOF
 $data
 EOF
 }
 
-# No ID means reset old-boot statistics only. An ID records a confirmed success.
+# No writes on boot or on a status read. Convert v1 on the first new event.
+# Update the counters, per-boot deduplication keys and history as one file.
 guard_stats_update() {
-  local id="${1:-}" file="$G_STATE/interceptions.state" stamp='' tmp rc=0
+  local id="$1" result="$2" items="$3" file="$G_STATE/interceptions.state" stamp tmp rc=0
+  local source="$file" new_file=0
   [ "$G_READONLY" = 0 ] && [ -n "$G_BOOT" ] && [ -n "$G_LOCK" ] && [ -d "$G_LOCK" ] || return 1
-  case "$id" in *[!0-9]*) return 1 ;; esac
-  guard_stats_load "$id" || return 1
-  if [ -z "$id" ]; then
-    [ -n "$S_BOOT" ] && [ "$S_BOOT" != "$G_BOOT" ] || return 0
-  else
-    [ "$S_SEEN" != 1 ] || return 0
-    stamp=$(date '+%Y-%m-%d %H:%M:%S %z') || return 1
-  fi
+  case "$id" in ''|*[!0-9]*) return 1 ;; esac
+  [ ! -L "$file" ] || return 1
+  if [ ! -e "$file" ]; then source=/dev/null; new_file=1; else [ -f "$file" ] || return 1; fi
+  stamp=$(date '+%Y-%m-%d %H:%M:%S %z') || return 1
   tmp=$(mktemp "$G_STATE/interceptions.XXXXXXXX") || return 1
   chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
-  printf 'v1|%s\n' "$G_BOOT" > "$tmp" || rc=1
-  if [ "$S_BOOT" = "$G_BOOT" ]; then
-    tail -n +2 "$file" >> "$tmp" || rc=1
-  fi
-  [ -z "$id" ] || printf '%s|%s\n' "$id" "$stamp" >> "$tmp" || rc=1
+  awk -v mode=update -v new_file="$new_file" -v boot="$G_BOOT" -v target="$id" \
+    -v result="$result" -v items="$items" -v stamp="$stamp" \
+    -f "$G_LIB/parse-stats.awk" "$source" > "$tmp" || rc=$?
+  # Already confirmed in this boot, including IDs outside the five visible rows.
+  if [ "$rc" = 3 ]; then rm -f "$tmp"; return 0; fi
   if [ "$rc" = 0 ] &&
      awk -v boot="$G_BOOT" -f "$G_LIB/parse-stats.awk" "$tmp" >/dev/null &&
      mv -f "$tmp" "$file"; then
@@ -92,25 +95,103 @@ guard_stats_update() {
   return 1
 }
 
-guard_stats_text() {
-  if guard_stats_load; then
-    printf '本次開機成功取消 %s 次；最後成功取消：%s' "$S_COUNT" "${S_LAST:-尚無}"
+guard_monitor_description() {
+  local message="🟢 監控中｜ART $G_ACTIVE_VERSION（$1）" recent
+  if [ "$G_STATS_WARNING" = 0 ] && guard_stats_load; then
+    message="$message｜🛡 本次開機攔截 $S_COUNT 批"
+    if [ -n "$S_ALL_LAST" ]; then
+      recent=${S_ALL_LAST#????-}
+      recent=$(printf '%.2s/%.8s' "$recent" "${recent#??-}")
+      message="$message｜最近 $recent"
+    fi
   else
-    printf '成功取消紀錄無法讀取，請查看 Action'
+    message="$message｜⚠️ 攔截統計異常，請查看 Action"
   fi
+  [ "$G_DRAFTS" = 0 ] || message="$message｜待辨識 $G_DRAFTS 項"
+  [ "$G_OTHER_READY" = 0 ] || message="$message｜非 ART 待重啟 $G_OTHER_READY 批"
+  guard_description "$message"
+}
+
+# Only the long-running service updates this heartbeat, never Action, --once,
+# the installer or read-only checks. A successful ready-ID poll is not a scan.
+guard_mark_scan() {
+  local file="$G_STATE/last-scan.state" stamp tmp
+  [ "$G_BACKGROUND" = 1 ] && [ "$G_READONLY" = 0 ] && [ -n "$G_BOOT" ] &&
+    [ -n "$G_LOCK" ] && [ -d "$G_LOCK" ] || return 0
+  [ ! -L "$file" ] && [ ! -d "$file" ] || return 1
+  stamp=$(date '+%Y-%m-%d %H:%M:%S %z') || return 1
+  tmp=$(mktemp "$G_STATE/scan.XXXXXXXX") || return 1
+  if chmod 600 "$tmp" && printf '%s|%s\n' "$G_BOOT" "$stamp" > "$tmp" &&
+     mv -f "$tmp" "$file"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+guard_history_report() {
+  local file="$G_STATE/last-scan.state" boot previous stamp extra id items result label
+  boot=${G_BOOT:-$(guard_boot_id 2>/dev/null)} || boot=''
+  printf '\n【背景監控】\n'
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    printf '最近成功檢查：紀錄無法讀取\n'
+  elif [ ! -e "$file" ]; then
+    printf '最近成功檢查：尚無背景紀錄\n'
+  elif IFS='|' read -r previous stamp extra < "$file" &&
+       [ -n "$previous" ] && [ -z "$extra" ] &&
+       printf '%s\n' "$stamp" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}$'; then
+    label='本次開機'
+    [ "$previous" = "$boot" ] || label='上次紀錄，本次開機尚無成功檢查'
+    printf '最近成功檢查：%s（%s）\n' "$stamp" "$label"
+  else
+    printf '最近成功檢查：紀錄無法讀取\n'
+  fi
+  printf '\n【ART 攔截】\n'
+  if ! guard_stats_load '' detail; then
+    printf '攔截統計無法讀取，請檢查 interceptions.state 與 guard.log。\n'
+    return 0
+  fi
+  printf '本次開機：%s 批｜累計：%s 批\n' "$S_COUNT" "$S_TOTAL"
+  printf '最近成功攔截：%s\n' "${S_ALL_LAST:-尚無}"
+  printf '\n【最近 5 批取消紀錄・新到舊】\n'
+  if [ -z "$S_ROWS" ]; then printf '尚無紀錄\n'; return 0; fi
+  while IFS='|' read -r previous id stamp items result; do
+    case "$result" in
+      verified) label='✅ 已驗證攔截' ;;
+      pending) label='⏳ 尚未確認' ;;
+      query) label='⚠️ 複查失敗，未確認' ;;
+      changed) label='⚠️ ART 已變更，未確認' ;;
+      applied) label='⚠️ 系統已標記套用，未攔截' ;;
+      rejected) label='⚠️ 指令未成功，未確認' ;;
+      still_live) label='⚠️ 交易仍待處理' ;;
+    esac
+    if [ "$items" = '?' ]; then items='同批項目數：舊版未記錄'; else items="同批 $items 項（含 ART）"; fi
+    printf '%s｜%s\n  交易 ID %s｜%s\n' "$stamp" "$label" "$id" "$items"
+  done <<EOF
+$S_ROWS
+EOF
 }
 
 guard_user_report() {
+  local mode='自動攔截' count=0 id
+  if guard_paused; then mode='已暫停'
+  elif (guard_conflicts); then mode='模組衝突，已停止處理'
+  elif guard_monitor_only; then mode='僅觀察'
+  elif [ -f "$G_MODULE/disable_auto_restore" ]; then mode='自動攔截，已關閉還原'
+  fi
+  printf '【ART 狀態】模式：%s\n' "$mode"
   case "$G_ART_STATE" in
-    factory) printf 'ART 狀態：目前使用出廠版本，沒有已套用的 ART 更新。\n' ;;
-    same_version) printf 'ART 狀態：版本與出廠相同，使用資料分區副本；保留副本，不自動解除。\n' ;;
+    factory) printf 'ART 狀態：目前使用出廠版本。\n' ;;
+    same_version) printf 'ART 狀態：版本與出廠相同，保留資料分區副本。\n' ;;
     updated) printf 'ART 狀態：目前已套用 ART 更新。\n' ;;
     *) printf 'ART 狀態：無法確認，請查看錯誤紀錄。\n' ;;
   esac
-  printf '目前版本：%s；出廠版本：%s\n' "$G_ACTIVE_VERSION" "$G_FACTORY_VERSION"
-  [ -z "$G_PENDING" ] || printf '待套用的 ART 更新：%s（由背景監控嘗試取消）\n' "$G_PENDING"
-  guard_stats_text
-  printf '\n'
+  printf '目前版本：%s｜出廠版本：%s\n' "$G_ACTIVE_VERSION" "$G_FACTORY_VERSION"
+  printf '\n【待處理更新】\n'
+  for id in $G_PENDING; do count=$((count + 1)); done
+  printf '已辨識的 ART 更新：%s 批\n' "$count"
+  [ -z "$G_PENDING" ] || printf '待套用的 ART 更新：%s（交易 ID）\n' "$G_PENDING"
+  printf '非 ART 更新：%s 批（%s 批待重啟）\n' "$G_OTHER" "$G_OTHER_READY"
+  [ "$G_DRAFTS" = 0 ] || printf '待辨識：%s 項，尚未提交，無法判定是否含 ART。\n' "$G_DRAFTS"
+  guard_history_report
 }
 
 guard_conflicts() {
@@ -210,6 +291,7 @@ guard_cleanup() {
 }
 
 G_DUMP_COMMAND='timeout 30 dumpsys -t 25 package installs; timeout 30 dumpsys -t 25 package <ART APEX>'
+G_DUMP_ERRORS="^[[:space:]]*(\*\*\* SERVICE .* DUMP TIMEOUT|Permission Denial:|Can.t find service:|java.lang.SecurityException:|Exception occurred while dumping)"
 
 # Only the install-session and ART APEX sections are parsed. A full package
 # dump is ~90k lines on current ROMs, so query those two sections directly.
@@ -223,10 +305,18 @@ guard_dump() {
   for pkg in com.google.android.art com.android.art; do
     rc=0
     timeout 30 dumpsys -t 25 package "$pkg" > "$G_WORK/art-dump" || rc=$?
+    # dumpsys can print a service timeout on stdout and exit 0. Do not
+    # discard that evidence just because the package header is missing.
+    if grep -E "$G_DUMP_ERRORS" "$G_WORK/art-dump"; then
+      rm -f "$G_WORK/art-dump"
+      return "$rc"
+    fi
     if [ "$rc" != 0 ]; then rm -f "$G_WORK/art-dump"; return "$rc"; fi
     # A package-scoped dump lists APEX entries only for that module. Emit
     # every name that exists so two ART modules still fail as ambiguous.
-    if grep -qx "  $pkg" "$G_WORK/art-dump"; then cat "$G_WORK/art-dump"; fi
+    if awk -v pkg="$pkg" 'NF == 1 && $1 == pkg {found=1} END {exit !found}' "$G_WORK/art-dump"; then
+      cat "$G_WORK/art-dump" || return 1
+    fi
   done
   rm -f "$G_WORK/art-dump"
 }
@@ -242,7 +332,7 @@ guard_record_query_error() {
     printf 'command=%s\n[stderr, first 16 KiB]\n' "$G_DUMP_COMMAND"
     head -c 16384 "$G_WORK/error"
     printf '\n[stdout query errors, first 16 KiB]\n'
-    grep -E '^\*\*\* SERVICE .* DUMP TIMEOUT|^Permission Denial:|^Can.t find service:' "$G_WORK/dump" | head -c 16384
+    grep -E "$G_DUMP_ERRORS" "$G_WORK/dump" | head -c 16384
     printf '\n'
   } > "$tmp"; then
     rm -f "$tmp"
@@ -265,13 +355,13 @@ guard_scan_failure_description() {
   if [ "$G_STARTUP_WAIT" = 1 ] && [ "$G_SCAN_ERROR" = query ]; then
     G_STARTUP_FAILURES=$((G_STARTUP_FAILURES + 1))
     if [ "$G_STARTUP_FAILURES" -lt 3 ]; then
-      guard_description "[等待系統服務] 尚未取得 ART 狀態，30 秒後重試（$G_STARTUP_FAILURES/3）；未執行 ART 變更"
+      guard_description "⏳ 等待系統服務｜30 秒後重試（$G_STARTUP_FAILURES/3）"
       return 0
     fi
   fi
   # A successful scan, a real parse error, or three query failures ends grace.
   G_STARTUP_WAIT=0
-  guard_description "[無法確認狀態] 未執行 ART 變更：$G_ERROR"
+  guard_description "⚠️ 無法確認 ART 狀態｜$G_ERROR"
 }
 
 guard_scan() {
@@ -282,6 +372,8 @@ guard_scan() {
   G_PENDING=''
   G_BUSY=''
   G_DRAFTS=0
+  G_OTHER=0 G_OTHER_READY=0
+  G_VERIFY=''
   G_APEX_SAFE=false
   G_ART_STATE=unknown
   G_PACKAGE='' G_ACTIVE_VERSION='' G_FACTORY_VERSION='' G_ACTIVE_PATH='' G_FACTORY_PATH=''
@@ -292,12 +384,12 @@ guard_scan() {
     return 1
   fi
   if grep -qiE 'DUMP TIMEOUT|Permission Denial|Can.t find service|Exception' "$G_WORK/error" ||
-     grep -qE '^\*\*\* SERVICE .* DUMP TIMEOUT|^Permission Denial:|^Can.t find service:' "$G_WORK/dump"; then
+     grep -qE "$G_DUMP_ERRORS" "$G_WORK/dump"; then
     guard_query_error 'PackageManager 回報查詢錯誤。'
     return 1
   fi
   G_SCAN_ERROR=parse
-  if ! awk -v only_sessions="${1:-0}" -f "$G_LIB/parse-state.awk" "$G_WORK/dump" > "$G_WORK/records"; then
+  if ! awk -v only_sessions="${1:-0}" -v batch="${2:-}" -f "$G_LIB/parse-state.awk" "$G_WORK/dump" > "$G_WORK/records"; then
     G_ERROR="解析失敗：$(cat "$G_WORK/records")"
     return 1
   fi
@@ -318,14 +410,25 @@ guard_scan() {
         ;;
       BUSY) G_BUSY="$one" ;;
       DRAFTS) G_DRAFTS="$one" ;;
+      OTHER) G_OTHER="$one" G_OTHER_READY="$two" ;;
+      VERIFY) G_VERIFY="$one" ;;
       APEXSAFE) G_APEX_SAFE="$one" ;;
       PENDING) G_PENDING="$G_PENDING $one" ;;
     esac
   done < "$G_WORK/records"
   [ -n "$G_BUSY" ] || { guard_error '缺少交易狀態。'; return 1; }
+  if [ -n "${2:-}" ]; then
+    case "$G_VERIFY" in
+      gone|live|applied) ;;
+      *) guard_error '缺少原交易的複查結果。'; return 1 ;;
+    esac
+  fi
   G_SCAN_ERROR=''
   G_STARTUP_WAIT=0
   G_STARTUP_FAILURES=0
+  if [ "${1:-0}" = 0 ]; then
+    guard_mark_scan || guard_log '[紀錄警告] 無法保存最近成功的背景檢查時間。'
+  fi
 }
 
 guard_report() {
@@ -348,45 +451,71 @@ guard_report() {
   [ "${G_DRAFTS:-0}" = 0 ] || guard_log "[準備中] $G_DRAFTS 筆未提交且未就緒的交易待辨識；保留追蹤，暫緩 ART 解除。"
 }
 
+guard_record_attempt() {
+  if ! guard_stats_update "$1" "$2" "$3"; then
+    G_STATS_WARNING=1
+    guard_log "[紀錄警告] 無法儲存交易 $1 的驗證結果（$2），請查看 guard.log。"
+  fi
+}
+
 guard_cancel_pending() {
-  local ids="$G_PENDING" id attempts file result rc i identity fresh=1
+  local ids="$G_PENDING" id attempts file result rc i identity fresh=1 info items batch
   for id in $ids; do
-    guard_allowed || return 1
-    # The caller has just scanned; later IDs need a snapshot taken after the
-    # previous abandon.
+    # The caller has just scanned; later batches require a fresh snapshot.
     if [ "$fresh" = 1 ]; then fresh=0; else guard_scan || return 1; fi
     case " $G_PENDING " in *" $id "*) ;; *) continue ;; esac
-    identity=$(guard_identity)
+    info=$(awk -F '|' -v id="$id" '$1 == "PENDING" && $2 == id { print $5 "|" $6 }' "$G_WORK/records") || return 1
+    items=${info%%|*}
+    batch=${info#*|}
+    case "$items" in ''|0|*[!0-9]*) guard_error '無法確認 ART 交易項目數。'; return 1 ;; esac
+    batch="$id${batch:+,$batch}"
+    identity="$G_ART_STATE|$(guard_identity)"
     file="$G_STATE/cancel-$G_BOOT-$id"
     attempts=0
     [ ! -f "$file" ] || read -r attempts < "$file"
     case "$attempts" in ''|*[!0-9]*) guard_error '取消計數損壞。'; return 1 ;; esac
-    [ "$attempts" -lt 3 ] || { guard_error "交易 $id 取消三次仍未確認；停止自動重試。"; return 1; }
-    printf '%s\n' "$((attempts + 1))" > "$file" || return 1
-    guard_log "[取消] parent=$id；會取消同一父交易內的其他更新。"
+    [ "$attempts" -lt 3 ] || { guard_error "交易 $id 已嘗試 3 次，停止重試，請查看 Action。"; return 1; }
+    guard_allowed || return 1
+    printf '%s\n' "$((attempts + 1))" > "$file" || { guard_error '無法保存取消次數。'; return 1; }
+    guard_description "🟡 正在取消 ART 更新｜交易 $id，同批 $items 項"
     rc=0
     result=$(guard_command install-abandon "$id" 2>&1) || rc=$?
-    guard_log "[取消回應] rc=$rc $result"
-    # A successful command is only a request; read back the authoritative state.
+    guard_log "[取消回應] parent=$id rc=$rc $result"
+    guard_record_attempt "$id" pending "$items"
+    guard_description '⏳ 正在確認取消結果｜請暫勿重開機'
     i=0
     while [ "$i" -lt 3 ]; do
       sleep 2
-      guard_scan || return 1
-      case " $G_PENDING " in *" $id "*) ;; *) break ;; esac
+      if ! guard_scan 0 "$batch"; then
+        guard_record_attempt "$id" query "$items"
+        return 1
+      fi
+      case "$G_VERIFY" in
+        gone) break ;;
+        applied)
+          guard_record_attempt "$id" applied "$items"
+          guard_error "交易 $id 已有套用紀錄，不列入攔截。"
+          return 1 ;;
+      esac
       i=$((i + 1))
     done
-    case " $G_PENDING " in
-      *" $id "*) guard_error "交易 $id 仍待處理，尚未確認取消；不執行解除更新。"; return 1 ;;
-    esac
-    guard_log "[取消完成] parent=$id 已不在待套用 ART 交易中。"
-    # Statistics never treat an attempt, an ambiguous response, or a newly
-    # activated ART as a successful interception.
-    if [ "$rc" = 0 ] && printf '%s\n' "$result" | grep -qx 'Success' &&
-       [ "$(guard_identity)" = "$identity" ]; then
-      guard_stats_update "$id" || guard_log '[紀錄警告] 取消已完成，但成功次數與時間無法儲存。'
-    else
-      guard_log '[紀錄] 交易已離開待處理清單，但無法確定是成功取消，不列入統計。'
+    if [ "$i" = 3 ]; then
+      guard_record_attempt "$id" still_live "$items"
+      guard_error "交易 $id 尚未確認離開待處理清單。"
+      return 1
     fi
+    if [ "$rc" != 0 ] || [ "$result" != Success ]; then
+      guard_record_attempt "$id" rejected "$items"
+      guard_error "交易 $id 已離開清單，但取消指令未明確成功。"
+      return 1
+    fi
+    if [ "$G_ART_STATE|$(guard_identity)" != "$identity" ]; then
+      guard_record_attempt "$id" changed "$items"
+      guard_error "交易 $id 複查時 ART 已變更，無法確認攔截。"
+      return 1
+    fi
+    guard_record_attempt "$id" verified "$items"
+    guard_log "[取消完成] parent=$id，已驗證攔截，同批 $items 項（含 ART）。"
   done
 }
 
@@ -548,7 +677,7 @@ guard_verify_restore() {
   case "$R_STATUS" in
     requested|pending_reboot|fallback_requested)
       if [ "$R_BOOT" = "$G_BOOT" ]; then
-        guard_description '[等待重啟] 已提出解除或備援操作；本次開機不再處理。'
+        guard_description '🔵 等待重啟｜重開機後驗證 ART 還原結果'
         return 2
       fi
       if [ "$G_ART_STATE" = factory ]; then
@@ -602,7 +731,7 @@ guard_restore() {
   guard_log "[解除回應] rc=$rc $result"
   if [ "$rc" = 0 ] && printf '%s\n' "$result" | grep -qx 'Success'; then
     guard_save_restore pending_reboot || return 1
-    guard_description '[等待重啟] 系統已接受 ART 解除更新，請手動重開機後驗證。'
+    guard_description '🔵 已接受 ART 還原請求｜重開機後驗證'
     return 0
   fi
   # Only a definitive framework uninstall failure can unlock manual fallback.
@@ -632,18 +761,17 @@ guard_fallback_eligible() {
 # Pass "scanned" only when guard_scan succeeded immediately before the call.
 guard_cycle() {
   local rc
-  guard_stats_update || guard_log '[紀錄警告] 無法更新本次開機統計，不影響 ART 保護流程。'
   if [ "${1:-}" != scanned ]; then
     guard_scan || { guard_scan_failure_description; return 1; }
   fi
   guard_report
-  if guard_paused; then guard_description '[已暫停] 不會取消或移除 ART 更新'; return 0; fi
-  if guard_conflicts; then guard_description "[衝突] $G_ERROR"; return 1; fi
-  if guard_monitor_only; then guard_description '[僅觀察] 會檢查狀態，但不會取消或移除更新'; return 0; fi
+  if guard_paused; then guard_description '⏸ 已暫停｜不會取消或移除 ART 更新'; return 0; fi
+  if guard_conflicts; then guard_description "🔴 模組衝突｜$G_ERROR"; return 1; fi
+  if guard_monitor_only; then guard_description "👁 僅觀察｜ART $G_ACTIVE_VERSION｜不會取消或移除更新"; return 0; fi
   guard_load_restore || { guard_description '[錯誤] 解除紀錄損壞，停止處理。'; return 1; }
   # Even while a prior uninstall waits for reboot, cancel new update trains.
   if [ -n "$G_PENDING" ]; then
-    guard_cancel_pending || { guard_description "[尚未確認攔截成功] $G_ERROR"; return 1; }
+    guard_cancel_pending || { guard_description "⚠️ 攔截未確認｜請暫勿重開機｜$G_ERROR"; return 1; }
   fi
   rc=0
   guard_verify_restore || rc=$?
@@ -651,15 +779,15 @@ guard_cycle() {
   [ "$rc" = 0 ] || { guard_description "[錯誤] $G_ERROR"; return 1; }
   if [ "$G_ART_STATE" = updated ]; then
     if [ -f "$G_MODULE/disable_auto_restore" ]; then
-      guard_description '[偵測到已套用更新] 自動還原已關閉，仍會攔截後續更新'
+      guard_description "🟠 ART $G_ACTIVE_VERSION（已更新）｜自動還原已關閉"
       return 0
     fi
-    guard_restore || { guard_description "[還原未完成] $G_ERROR"; return 1; }
+    guard_restore || { guard_description "🟠 還原未完成｜$G_ERROR"; return 1; }
   elif [ -n "$G_PENDING" ]; then
-    guard_description '[偵測到待套用更新] 下一輪將繼續嘗試攔截 ART 更新'
+    guard_description '🟡 偵測到 ART 更新｜下一輪將繼續嘗試攔截'
   elif [ "$G_ART_STATE" = same_version ]; then
-    guard_description '[監控中] ART 與出廠同版本，保留目前副本，不自動解除'
+    guard_monitor_description '同版本副本'
   else
-    guard_description '[監控中] ART 使用出廠版本，目前沒有待套用的 ART 更新'
+    guard_monitor_description '原廠'
   fi
 }

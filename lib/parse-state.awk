@@ -1,4 +1,10 @@
 # Parse only explicitly supported dumpsys fields. Missing data is not false.
+BEGIN {
+    if (batch != "") {
+        batch_size = split(batch, batch_members, ",")
+        for (i = 1; i <= batch_size; i++) watch[batch_members[i]] = 1
+    }
+}
 function boolean(v) { return v == "true" || v == "false" }
 function numeric(v) { return v ~ /^[0-9]+$/ }
 function art(v) { return v == "com.android.art" || v == "com.google.android.art" }
@@ -64,6 +70,7 @@ function flush_session(    key) {
     committed[sid] = fields["committed"]
     multi[sid] = fields["multi"]
     children[sid] = fields["children"]
+    orphan[sid] = in_orphans
     for (key in fields) delete fields[key]
     sid = ""
 }
@@ -94,17 +101,44 @@ function unnamed_draft(id,    p) {
         fail("PackageManager query failed or timed out")
         next
     }
+    # A finalized or historical entry cannot authorize cancellation. During
+    # read-back only, an explicit applied flag can disprove one. Android's
+    # IndentingPrintWriter can wrap in the middle of the flag itself.
+    if (batch != "") {
+        if ($0 ~ /^[[:space:]]*((Active|Orphaned|Finalized|Historical) )?(Child )?Session [0-9]+:$/) {
+            check_id = $NF
+            sub(/:$/, "", check_id)
+            checking = (check_id in watch)
+            suffix = ""
+        } else if ($0 ~ /install sessions:$/ || $0 ~ /APEX (session state|packages):$/) {
+            checking = 0
+        } else if (checking) {
+            fragment = $0
+            sub(/^[[:space:]]*/, "", fragment)
+            fragment = suffix fragment
+            if (fragment ~ /m(Staged)?SessionApplied=true/) batch_applied = 1
+            suffix = substr(fragment, length(fragment) > 32 ? length(fragment) - 31 : 1)
+        }
+    }
     if ($0 ~ /^[[:space:]]*APEX session state:$/) {
         if (apex_seen) apex_unsafe = 1
         apex_sessions = 1; apex_seen = 1; next
     }
     if (apex_sessions && NF && $0 !~ /^[[:space:]]*(Active|Inactive|Factory) APEX packages:$/ &&
         !($1 == "Session" && $2 == "ID:" && numeric($3)) && $1 != "State:") apex_unsafe = 1
-    if (apex_sessions && $1 == "Session" && $2 == "ID:") apex_ids++
+    if (apex_sessions && $1 == "Session" && $2 == "ID:") {
+        apex_ids++
+        apex_id = $3
+        if (apex_id in watch) apex_pending[apex_id] = 1
+    }
     if (apex_sessions && $1 == "State:") {
         apex_states++
         apex_state = $0
         sub(/^[[:space:]]*State:[[:space:]]*/, "", apex_state)
+        if (apex_id in watch) {
+            if (apex_state == "SUCCESS" || apex_state == "ACTIVATED") batch_applied = 1
+            if (apex_state == "REVERTED" || apex_state == "ACTIVATION FAILED") delete apex_pending[apex_id]
+        }
         if (apex_state != "SUCCESS" && apex_state != "REVERTED" && apex_state != "ACTIVATION FAILED") apex_unsafe = 1
     }
     if ($0 ~ /^[[:space:]]*Active install sessions:$/) {
@@ -116,26 +150,26 @@ function unnamed_draft(id,    p) {
     }
     if ($0 ~ /^[[:space:]]*Historical install sessions:$/) {
         flush_session()
-        in_sessions = 0
+        in_sessions = in_orphans = 0
         seen_end = 1
         next
     }
     if ($0 ~ /^[[:space:]]*Finalized install sessions:$/) {
         # Finalized trains are separate from active sessions on newer builds.
         flush_session()
-        in_sessions = 0
+        in_sessions = in_orphans = 0
         next
     }
     if ($0 ~ /^[[:space:]]*Orphaned install sessions:$/) {
-        # Sessions whose parent is gone. Parse them like active ones: a failed,
-        # applied or destroyed orphan is skipped, and any other orphan fails
-        # the parent-child link check below.
+        # Orphans cannot authorize a cancellation, even if the dump also
+        # contains a matching parent. Only terminal orphans can be ignored.
         flush_session()
         if (!seen_sessions || seen_end || seen_orphans++) fail("unexpected orphaned session section")
-        in_sessions = 1
+        in_sessions = in_orphans = 1
         next
     }
-    if (in_sessions && $0 ~ /^[[:space:]]*(Active )?(Child )?Session [0-9]+:$/) {
+    if (in_sessions && ($0 ~ /^[[:space:]]*(Active )?(Child )?Session [0-9]+:$/ ||
+        (in_orphans && $0 ~ /^[[:space:]]*Orphaned Child Session [0-9]+:$/))) {
         flush_session()
         sid = $NF
         sub(/:$/, "", sid)
@@ -201,13 +235,16 @@ END {
             fail("unknown session state " id); continue
         }
         if (terminal(id)) continue
+        if (orphan[id]) { fail("unresolved orphaned session " id); continue }
         # Android can finalize only the parent; child state flags may stay false.
         if (parent[id] != "-1" && parent[id] in staged && staged[parent[id]] == "true" && terminal(parent[id])) continue
         if (!boolean(multi[id]) || !boolean(committed[id]) || !(parent[id] == "-1" || numeric(parent[id]))) {
             fail("unknown session topology " id); continue
         }
+        root = (parent[id] == "-1" ? id : parent[id])
+        groups[root] = 1
         if (multi[id] != "true" && (pkg[id] == "" || pkg[id] == "null")) {
-            if (unnamed_draft(id)) drafts++
+            if (unnamed_draft(id)) { drafts++; unknown[root] = 1 }
             else fail("unresolved package " id)
         }
         # Drafts still block applied-ART restore and retain all topology checks.
@@ -225,7 +262,7 @@ END {
                 if (!(child in staged) || staged[child] != "true" || parent[child] != id || terminal(child)) fail("missing train child " id)
             }
         }
-        if (art(pkg[id])) roots[parent[id] == "-1" ? id : parent[id]] = 1
+        if (art(pkg[id])) roots[root] = 1
     }
     if (!only_sessions) {
         for (candidate in paths) {
@@ -244,5 +281,23 @@ END {
     print "BUSY|" busy + 0
     print "DRAFTS|" drafts + 0
     print "APEXSAFE|" ((apex_seen && apex_ids == apex_states && !apex_unsafe) ? "true" : "false")
-    for (id in roots) print "PENDING|" id "|" ready[id] "|" committed[id]
+    # Count batches by root, not by child. An unnamed draft is neither
+    # proof of ART nor evidence that the whole batch is unrelated to ART.
+    for (id in groups) {
+        if (id in roots) {
+            items = (multi[id] == "true" ? split(children[id], ids, ",") : 1)
+            print "PENDING|" id "|" ready[id] "|" committed[id] "|" items "|" children[id]
+        } else if (!(id in unknown)) {
+            other++
+            if (ready[id] == "true") other_ready++
+        }
+    }
+    print "OTHER|" other + 0 "|" other_ready + 0
+    if (batch != "") {
+        for (id in watch) {
+            if (id in apex_pending) batch_live = 1
+            if (id in staged && !terminal(id) && !(parent[id] in staged && terminal(parent[id]))) batch_live = 1
+        }
+        print "VERIFY|" (batch_applied ? "applied" : batch_live ? "live" : "gone")
+    }
 }

@@ -59,7 +59,22 @@ status_output="$(
     bash "$ROOT/service.sh" --status
 )"
 printf '%s\n' "$status_output" | grep -q 'ART 狀態：目前使用出廠版本'
+printf '%s\n' "$status_output" | grep -q '最近成功檢查：'
+printf '%s\n' "$status_output" | grep -q '最近 5 批取消紀錄'
 [ "$module_prop_before" = "$(cksum "$ROOT/module.prop")" ]
+
+mixed_output="$(
+  SESSION_GUARD_DUMPSYS_FILE="$ROOT/tests/fixtures/pending-art-wrapped-children.dumpsys" \
+    bash "$ROOT/service.sh" --status
+)"
+printf '%s\n' "$mixed_output" | grep -q '已辨識的 ART 更新：1 批'
+printf '%s\n' "$mixed_output" | grep -q '非 ART 更新：1 批（1 批待重啟）'
+draft_output="$(
+  SESSION_GUARD_DUMPSYS_FILE="$ROOT/tests/fixtures/draft-unnamed-sessions.dumpsys" \
+    bash "$ROOT/service.sh" --status
+)"
+printf '%s\n' "$draft_output" | grep -q '待辨識：2 項'
+printf '%s\n' "$draft_output" | grep -q '非 ART 更新：0 批'
 
 same_version_output="$(
   SESSION_GUARD_DUMPSYS_FILE="$ROOT/tests/fixtures/same-version-art-samsung.dumpsys" \
@@ -75,3 +90,4 @@ printf '%s\n' 'state 1: factory ART with no pending session'
 printf '%s\n' 'state 2: pending ART train waiting for reboot'
 printf '%s\n' 'state 3: updated ART already active'
 printf '%s\n' 'same version: non-factory active copy is preserved'
+printf '%s\n' 'status: separate ART, non-ART and unknown drafts, with background and history sections'
