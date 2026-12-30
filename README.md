@@ -72,7 +72,7 @@ Factory 若指向 decompressed ART，另須確認對應的系統分割區 `.cape
 
 ### Action 詳細狀態與最後備援
 
-Action 先顯示目前與出廠 ART 版本、已辨識的 ART 交易、其他系統更新（按父交易計批，另列已就緒批數）及待辨識項目。未提交且未具名的子項目不能判定為非 ART，也不表示已有 ART 更新。Google Play 要求重開機可能只涉及其他更新。
+Action 先顯示目前與出廠 ART 版本、已辨識的 ART 交易、其他系統更新（按父交易計批，另列已就緒批數）及待辨識項目。未提交且未具名的子項目不能判定為非 ART，也不表示已有 ART 更新。已提交但未具名的交易（例如 OPPO 系統應用更新），只有在安裝旗標證明它不是 APEX 時才計為非 ART 更新，否則停止處理。Google Play 要求重開機可能只涉及其他更新。
 
 接著列出最近成功的背景檢查、本次開機／累計成功攔截批數、跨開機保留的最近成功時間，以及最近 5 批取消紀錄（新到舊）。每筆列出時間、父交易 ID、同批項目數及驗證結果。單筆獨立交易算 1 項；多套件交易只數子項目，包含 ART，不另外計入父交易。未確認時顯示的是原批次大小，不代表已取消的數量。
 
@@ -164,7 +164,7 @@ bash tests/test-guard.sh
 
 ## 線上更新與版本
 
-本機測試版為 `v2.2.2-test2`，沿用 `versionCode=223`，未變更正式版 `v2.2.1` 的更新來源。
+本機測試版為 `v2.2.2-test3`，沿用 `versionCode=223`，未變更正式版 `v2.2.1` 的更新來源。
 `module.prop` 的 `updateJson` 指向 GitHub `main/update.json`，供 Magisk 等支援此格式的管理器檢查更新。更新設定提供版本、Release ZIP 與變更紀錄連結，不會由模組自行下載安裝。
 正式版 ZIP 發布於 [GitHub Releases](https://github.com/lokey0905/DoNotARTUpdate/releases)，資產名稱為 `DoNotARTUpdate.zip`。
 打包時必須包含 `lib/`；它是所有入口共用的必要程式。

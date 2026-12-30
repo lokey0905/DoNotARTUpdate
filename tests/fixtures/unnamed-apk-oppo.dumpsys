@@ -1,0 +1,91 @@
+Active install sessions:
+  Active Session 851616917:
+    userId=0 mOriginalInstallerUid=1000 mOriginalInstallerPackageName=com.oplus.sau installerPackageName=com.oplus.sau
+    installInitiatingPackageName=com.oplus.sau installOriginatingPackageName=null mInstallerUid=1000
+    createdMillis=1798177242358 updatedMillis=1798177242634 committedMillis=1798177242550 stageDir=null stageCid=null
+    mode=1 installFlags=0x500002 installLocation=1 installReason=0 installScenario=0 sizeBytes=-1
+    appPackageName=sota_app-com.coloros.compass2 appIcon=false appLabel=null originatingUri=null originatingUid=-1
+    referrerUri=null abiOverride=null volumeUuid=null grantedRuntimePermissions=null packageSource=0
+    whitelistedRestrictedPermissions=null autoRevokePermissions=3 installerPackageName=null isMultiPackage=true
+    isStaged=true forceQueryable=false requireUserAction=UNSPECIFIED requiredInstalledVersionCode=-1
+    dataLoaderParams=null rollbackDataPolicy=0
+    mClientProgress=1.0 mProgress=0.8 mCommitted=true mSealed=true mPermissionsManuallyAccepted=false
+    mStageDirInUse=false mDestroyed=false mFds=0 mBridges=0 mFinalStatus=0 mFinalMessage=null
+    params.isMultiPackage=true params.isStaged=true mParentSessionId=-1 mChildSessionIds=[1787915080]
+    mSessionApplied=false mSessionFailed=false mSessionReady=true mSessionErrorCode=0 mSessionErrorMessage=
+
+    Active Child Session 1787915080:
+      userId=0 mOriginalInstallerUid=1000 mOriginalInstallerPackageName=com.oplus.sau
+      installerPackageName=com.oplus.sau installInitiatingPackageName=com.oplus.sau installOriginatingPackageName=null
+      mInstallerUid=1000 createdMillis=1798177242398 updatedMillis=1798177242398 committedMillis=1798177242550
+      stageDir=/data/app-staging/session_1787915080 stageCid=null
+      mode=1 installFlags=0x500012 installLocation=1 installReason=0 installScenario=0 sizeBytes=-1
+      appPackageName=null appIcon=false appLabel=null originatingUri=null originatingUid=-1 referrerUri=null
+      abiOverride=null volumeUuid=null grantedRuntimePermissions=null packageSource=0
+      whitelistedRestrictedPermissions=null autoRevokePermissions=3 installerPackageName=null isMultiPackage=false
+      isStaged=true forceQueryable=false requireUserAction=UNSPECIFIED requiredInstalledVersionCode=-1
+      dataLoaderParams=null rollbackDataPolicy=0
+      mClientProgress=1.0 mProgress=0.90000004 mCommitted=true mSealed=true mPermissionsManuallyAccepted=false
+      mStageDirInUse=false mDestroyed=false mFds=0 mBridges=1 mFinalStatus=0 mFinalMessage=null
+      params.isMultiPackage=false params.isStaged=true mParentSessionId=851616917 mChildSessionIds=[]
+      mSessionApplied=false mSessionFailed=false mSessionReady=false mSessionErrorCode=0 mSessionErrorMessage=
+
+  Active Session 1171195468:
+    userId=0 mOriginalInstallerUid=1000 mOriginalInstallerPackageName=com.oplus.sau installerPackageName=com.oplus.sau
+    installInitiatingPackageName=com.oplus.sau installOriginatingPackageName=null mInstallerUid=1000
+    createdMillis=1798177242680 updatedMillis=1798177242903 committedMillis=1798177242856 stageDir=null stageCid=null
+    mode=1 installFlags=0x500002 installLocation=1 installReason=0 installScenario=0 sizeBytes=-1
+    appPackageName=sota_app-com.oplus.encryption appIcon=false appLabel=null originatingUri=null originatingUid=-1
+    referrerUri=null abiOverride=null volumeUuid=null grantedRuntimePermissions=null packageSource=0
+    whitelistedRestrictedPermissions=null autoRevokePermissions=3 installerPackageName=null isMultiPackage=true
+    isStaged=true forceQueryable=false requireUserAction=UNSPECIFIED requiredInstalledVersionCode=-1
+    dataLoaderParams=null rollbackDataPolicy=0
+    mClientProgress=1.0 mProgress=0.8 mCommitted=true mSealed=true mPermissionsManuallyAccepted=false
+    mStageDirInUse=false mDestroyed=false mFds=0 mBridges=0 mFinalStatus=0 mFinalMessage=null
+    params.isMultiPackage=true params.isStaged=true mParentSessionId=-1 mChildSessionIds=[1327660031]
+    mSessionApplied=false mSessionFailed=false mSessionReady=true mSessionErrorCode=0 mSessionErrorMessage=
+
+    Active Child Session 1327660031:
+      userId=0 mOriginalInstallerUid=1000 mOriginalInstallerPackageName=com.oplus.sau
+      installerPackageName=com.oplus.sau installInitiatingPackageName=com.oplus.sau installOriginatingPackageName=null
+      mInstallerUid=1000 createdMillis=1798177242695 updatedMillis=1798177242695 committedMillis=1798177242856
+      stageDir=/data/app-staging/session_1327660031 stageCid=null
+      mode=1 installFlags=0x500012 installLocation=1 installReason=0 installScenario=0 sizeBytes=-1
+      appPackageName=null appIcon=false appLabel=null originatingUri=null originatingUid=-1 referrerUri=null
+      abiOverride=null volumeUuid=null grantedRuntimePermissions=null packageSource=0
+      whitelistedRestrictedPermissions=null autoRevokePermissions=3 installerPackageName=null isMultiPackage=false
+      isStaged=true forceQueryable=false requireUserAction=UNSPECIFIED requiredInstalledVersionCode=-1
+      dataLoaderParams=null rollbackDataPolicy=0
+      mClientProgress=1.0 mProgress=0.90000004 mCommitted=true mSealed=true mPermissionsManuallyAccepted=false
+      mStageDirInUse=false mDestroyed=false mFds=0 mBridges=1 mFinalStatus=0 mFinalMessage=null
+      params.isMultiPackage=false params.isStaged=true mParentSessionId=1171195468 mChildSessionIds=[]
+      mSessionApplied=false mSessionFailed=false mSessionReady=false mSessionErrorCode=0 mSessionErrorMessage=
+
+Finalized install sessions:
+
+Historical install sessions:
+
+Legacy install sessions:
+  {}
+
+
+APEX session state:
+
+Active APEX packages:
+
+  com.google.android.art
+    Version: 341913000
+    Path: /system/apex/com.google.android.art.apex
+    IsActive: true
+    IsFactory: true
+
+Inactive APEX packages:
+
+
+Factory APEX packages:
+
+  com.google.android.art
+    Version: 341913000
+    Path: /system/apex/com.google.android.art.apex
+    IsActive: true
+    IsFactory: true

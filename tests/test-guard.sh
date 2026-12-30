@@ -241,6 +241,66 @@ draft_missing_parent() { draft_invalid 's/mParentSessionId=400/mParentSessionId=
 draft_bad_link() { draft_invalid 's/mChildSessionIds=\[401, 402\]/mChildSessionIds=[401]/'; }
 draft_unknown_committed() { draft_invalid '/Active Child Session 401:/,/Active Child Session 402:/{s/mCommitted=false//;}'; }
 draft_unknown_ready() { draft_invalid '/Active Child Session 401:/,/Active Child Session 402:/{s/mSessionReady=false//;}'; }
+apk_setup() {
+  sed "s|/system/apex|$G_FACTORY_ROOTS|g" "$ROOT/tests/fixtures/unnamed-apk-oppo.dumpsys" > "$CASE_DIR/apk"
+  SNAPSHOT="$CASE_DIR/apk"
+}
+apk_with_pending() {
+  apk_setup
+  sed '/^Finalized install sessions:/,$d' "$CASE_DIR/apk" > "$CASE_DIR/mixed"
+  sed '1d' "$CASE_DIR/pending" >> "$CASE_DIR/mixed"
+  SNAPSHOT="$CASE_DIR/mixed"
+}
+apk_unnamed_sessions() {
+  apk_setup
+  guard_cycle
+  assert_eq "$G_ART_STATE" factory
+  assert_eq "$G_DRAFTS" 0
+  assert_eq "$G_BUSY" 4
+  assert_eq "$G_OTHER" 2
+  assert_eq "$G_OTHER_READY" 2
+  assert_eq "$G_PENDING" ''
+  [ ! -s "$CASE_DIR/calls" ]
+  grep -q '監控中｜ART 341913000（原廠）' "$G_MODULE/module.prop"
+}
+apk_cancel_art_only() {
+  apk_with_pending
+  guard_command() {
+    printf '%s\n' "$*" >> "$CASE_DIR/calls"
+    [ "$*" = 'install-abandon 100' ] || return 1
+    sed '/^Finalized install sessions:/,$d' "$CASE_DIR/apk" > "$CASE_DIR/mixed"
+    sed '1d' "$CASE_DIR/factory" >> "$CASE_DIR/mixed"
+    echo Success
+  }
+  guard_cycle
+  assert_eq "$(cat "$CASE_DIR/calls")" 'install-abandon 100'
+  assert_eq "$G_PENDING" ''
+  assert_eq "$G_OTHER" 2
+  guard_stats_load
+  assert_eq "$S_COUNT" 1
+}
+# Mutate one unnamed child while a real ART train is pending: a rejected dump
+# must neither cancel nor report a healthy state.
+apk_invalid() {
+  apk_with_pending
+  sed "/Active Child Session 1787915080:/,/Active Session 1171195468:/{$1;}" "$CASE_DIR/mixed" > "$CASE_DIR/bad"
+  if cmp -s "$CASE_DIR/mixed" "$CASE_DIR/bad"; then echo 'Mutation did not apply'; return 1; fi
+  SNAPSHOT="$CASE_DIR/bad"
+  expect_fail guard_cycle
+  case "$G_ERROR" in *'unresolved package 1787915080'*) ;; *) echo "Unexpected error: $G_ERROR"; return 1 ;; esac
+  [ ! -s "$CASE_DIR/calls" ]
+}
+apk_apex_flag() {
+  local flags
+  for flags in 0x520012 0x530012 0x560012 0x570012 0x5a0012 0x5b0012 0x5e0012 0x5f0012 0x20000; do
+    apk_invalid "s/installFlags=0x500012 /installFlags=$flags /"
+  done
+}
+apk_wrapped_flag() { apk_invalid 's/installFlags=0x500012 /installFlags=0x500\n012 /'; }
+apk_missing_flag() { apk_invalid 's/installFlags=0x500012 //'; }
+apk_bad_flag() { apk_invalid 's/installFlags=0x500012 /installFlags=5242898 /'; }
+apk_empty_package() { apk_invalid 's/appPackageName=null /appPackageName= /'; }
+apk_missing_package() { apk_invalid 's/appPackageName=null //'; }
 query_failure() {
   QUERY_FAIL=1
   expect_fail guard_cycle
@@ -1626,6 +1686,14 @@ run 'draft parent must exist' draft_missing_parent
 run 'draft child list still requires complete topology' draft_bad_link
 run 'draft committed flag must be explicit' draft_unknown_committed
 run 'draft ready flag must be explicit' draft_unknown_ready
+run 'OPPO unnamed APK trains count as ready non-ART updates' apk_unnamed_sessions
+run 'only the ART train is cancelled beside unnamed APK trains' apk_cancel_art_only
+run 'unnamed committed APEX session still blocks all mutations' apk_apex_flag
+run 'install flags truncated by wrapping are never trusted' apk_wrapped_flag
+run 'unnamed session without install flags is rejected' apk_missing_flag
+run 'unparseable install flags are rejected' apk_bad_flag
+run 'empty package name is not an unnamed APK' apk_empty_package
+run 'missing package field is not an unnamed APK' apk_missing_package
 run 'query error never means empty' query_failure
 run 'startup query grace ends on the third failure' startup_query_threshold
 run 'successful scan ends grace permanently' startup_query_recovery

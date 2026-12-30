@@ -70,6 +70,7 @@ function flush_session(    key) {
     committed[sid] = fields["committed"]
     multi[sid] = fields["multi"]
     children[sid] = fields["children"]
+    flags[sid] = fields["flags"]
     orphan[sid] = in_orphans
     for (key in fields) delete fields[key]
     sid = ""
@@ -94,6 +95,14 @@ function unnamed_draft(id,    p) {
     if (pkg[id] != "null" || committed[id] != "false" || ready[id] != "false") return 0
     p = parent[id]
     return p == "-1" || (p in staged && committed[p] == "false" && ready[p] == "false")
+}
+function apk_only(id,    digit) {
+    # ART only ships as an APEX. PackageInstaller treats a session without
+    # INSTALL_APEX (0x20000, fifth hex digit) as APKs, whatever its name is.
+    if (flags[id] !~ /^0x[0-9a-f]+$/) return 0
+    if (length(flags[id]) < 7) return 1
+    digit = substr(flags[id], length(flags[id]) - 4, 1)
+    return index("2367abef", digit) == 0
 }
 {
     sub(/\r$/, "")
@@ -190,6 +199,12 @@ function unnamed_draft(id,    p) {
             if (key == "mStagedSessionFailed" || key == "mSessionFailed") field("failed", value)
             if (key == "mStagedSessionReady" || key == "mSessionReady") field("ready", value)
         }
+        # A wrapped value has no trailing blank; never judge a truncated flag.
+        if (match($0, /(^|[ \t])installFlags=0x[0-9a-f]+[ \t]/)) {
+            value = substr($0, RSTART, RLENGTH)
+            gsub(/^.*=|[ \t]+$/, "", value)
+            field("flags", value)
+        }
         parse_children($0)
     }
     if ($0 ~ /^[[:space:]]*(Active|Inactive|Factory) APEX packages:$/) {
@@ -245,7 +260,8 @@ END {
         groups[root] = 1
         if (multi[id] != "true" && (pkg[id] == "" || pkg[id] == "null")) {
             if (unnamed_draft(id)) { drafts++; unknown[root] = 1 }
-            else fail("unresolved package " id)
+            # OPPO's app updater commits staged APKs without a package hint.
+            else if (pkg[id] != "null" || !apk_only(id)) fail("unresolved package " id)
         }
         # Drafts still block applied-ART restore and retain all topology checks.
         busy++
