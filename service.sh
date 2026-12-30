@@ -25,8 +25,13 @@ case "${1:-}" in
   *) printf 'Unknown option: %s\n' "$1"; exit 2 ;;
 esac
 
-guard_platform || { printf '%s\n' "$G_ERROR"; exit 1; }
+if ! guard_platform; then
+  printf '%s\n' "$G_ERROR"
+  guard_description "[不支援] $G_ERROR"
+  exit 1
+fi
 cycle=10
+scanned_ready=''
 while true; do
   if guard_paused; then
     if guard_lock; then
@@ -38,19 +43,23 @@ while true; do
     sleep 30
     continue
   fi
-  ready=''
-  # Ready IDs are a scheduling hint, never evidence that no ART exists.
-  if [ "$cycle" -lt 10 ]; then
-    ready=$(guard_command list staged-sessions --only-ready --only-sessionid --only-parent 2>/dev/null)
-    [ "$?" = 0 ] || cycle=10
+  # Ready IDs are a scheduling hint, never evidence that no ART exists. A
+  # ready non-ART train can stay until reboot, so only a changed set of ready
+  # parents triggers an early full scan; a failed query always does.
+  if ready=$(guard_ready_ids); then
+    [ "$ready" = "$scanned_ready" ] || cycle=10
+  else
+    ready=''
+    cycle=10
   fi
-  if [ "$cycle" -ge 10 ] || [ -n "$ready" ]; then
+  if [ "$cycle" -ge 10 ]; then
     if guard_lock; then
       rc=0
       guard_cycle || rc=$?
       guard_cleanup
       [ "${1:-}" != --once ] || exit "$rc"
       cycle=0
+      scanned_ready="$ready"
       [ "$rc" = 0 ] || cycle=10
     else
       printf '[等待] %s\n' "$G_ERROR"

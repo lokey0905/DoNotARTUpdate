@@ -144,6 +144,12 @@ guard_platform() {
   sdk=$(guard_property ro.build.version.sdk)
   case "$sdk" in ''|*[!0-9]*) guard_error '無法確認 Android API。'; return 1 ;; esac
   [ "$sdk" -ge 31 ] || { guard_error 'Android 11 以下不支援。'; return 1; }
+  # apexd treats an unset value as false. Flattened APEX ROMs cannot receive
+  # Mainline ART updates at all; ART changes only with a full system OTA.
+  [ "$(guard_property ro.apex.updatable)" = true ] || {
+    guard_error '此 ROM 的 APEX 不可線上更新（ro.apex.updatable 不是 true，flattened APEX），ART 只會隨系統 OTA 更新；本模組在此裝置無法運作，也不需要安裝。'
+    return 1
+  }
 }
 
 guard_allowed() {
@@ -191,7 +197,7 @@ guard_lock() {
 guard_cleanup() {
   if [ -n "$G_WORK" ] && [ -d "$G_WORK" ]; then
     # Only exact files created by this process, never a recursive deletion.
-    rm -f "$G_WORK/dump" "$G_WORK/error" "$G_WORK/records" "$G_WORK/events" "$G_WORK/key" "$G_WORK/factory-payload.apex" "$G_WORK/factory-error"
+    rm -f "$G_WORK/dump" "$G_WORK/error" "$G_WORK/art-dump" "$G_WORK/records" "$G_WORK/events" "$G_WORK/key" "$G_WORK/factory-payload.apex" "$G_WORK/factory-error"
     rmdir "$G_WORK" 2>/dev/null
     G_WORK=''
   fi
@@ -203,12 +209,26 @@ guard_cleanup() {
   return 0
 }
 
+G_DUMP_COMMAND='timeout 30 dumpsys -t 25 package installs; timeout 30 dumpsys -t 25 package <ART APEX>'
+
+# Only the install-session and ART APEX sections are parsed. A full package
+# dump is ~90k lines on current ROMs, so query those two sections directly.
 guard_dump() {
+  local pkg rc
   if [ "$G_READONLY" = 1 ] && [ -n "$G_FIXTURE" ]; then
     cat "$G_FIXTURE"
-  else
-    timeout 30 dumpsys -t 25 package
+    return
   fi
+  timeout 30 dumpsys -t 25 package installs || return
+  for pkg in com.google.android.art com.android.art; do
+    rc=0
+    timeout 30 dumpsys -t 25 package "$pkg" > "$G_WORK/art-dump" || rc=$?
+    if [ "$rc" != 0 ]; then rm -f "$G_WORK/art-dump"; return "$rc"; fi
+    # A package-scoped dump lists APEX entries only for that module. Emit
+    # every name that exists so two ART modules still fail as ambiguous.
+    if grep -qx "  $pkg" "$G_WORK/art-dump"; then cat "$G_WORK/art-dump"; fi
+  done
+  rm -f "$G_WORK/art-dump"
 }
 
 guard_record_query_error() {
@@ -219,7 +239,7 @@ guard_record_query_error() {
   tmp=$(mktemp "$G_STATE/query-error.XXXXXXXX") || return 1
   if ! {
     printf 'time=%s\nboot=%s\nexit_code=%s\n' "$(date '+%F %T %z')" "$G_BOOT" "$G_QUERY_RC"
-    printf 'command=timeout 30 dumpsys -t 25 package\n[stderr, first 16 KiB]\n'
+    printf 'command=%s\n[stderr, first 16 KiB]\n' "$G_DUMP_COMMAND"
     head -c 16384 "$G_WORK/error"
     printf '\n[stdout query errors, first 16 KiB]\n'
     grep -E '^\*\*\* SERVICE .* DUMP TIMEOUT|^Permission Denial:|^Can.t find service:' "$G_WORK/dump" | head -c 16384
@@ -329,9 +349,12 @@ guard_report() {
 }
 
 guard_cancel_pending() {
-  local ids="$G_PENDING" id attempts file result rc i identity
+  local ids="$G_PENDING" id attempts file result rc i identity fresh=1
   for id in $ids; do
-    guard_allowed && guard_scan || return 1
+    guard_allowed || return 1
+    # The caller has just scanned; later IDs need a snapshot taken after the
+    # previous abandon.
+    if [ "$fresh" = 1 ]; then fresh=0; else guard_scan || return 1; fi
     case " $G_PENDING " in *" $id "*) ;; *) continue ;; esac
     identity=$(guard_identity)
     file="$G_STATE/cancel-$G_BOOT-$id"
@@ -365,6 +388,18 @@ guard_cancel_pending() {
       guard_log '[紀錄] 交易已離開待處理清單，但無法確定是成功取消，不列入統計。'
     fi
   done
+}
+
+# Prints the ready parent IDs as one normalized line. AOSP's
+# `list staged-sessions` exits 1 even after printing a complete list, so the
+# output, not the exit code, decides whether the query worked.
+guard_ready_ids() {
+  local out rc=0
+  out=$(guard_command list staged-sessions --only-ready --only-sessionid --only-parent 2>&1) || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 1 ] || return 1
+  if printf '%s\n' "$out" | grep -q '[^0-9[:space:]]'; then return 1; fi
+  [ -n "$out" ] || return 0
+  printf '%s\n' $out | sort -n | tr '\n' ' '
 }
 
 guard_hash() {
@@ -594,10 +629,13 @@ guard_fallback_eligible() {
     [ "$(guard_hash "$G_ACTIVE_PATH")" = "$R_HASH" ] || { guard_error '目標或備份雜湊不同。'; return 1; }
 }
 
+# Pass "scanned" only when guard_scan succeeded immediately before the call.
 guard_cycle() {
   local rc
   guard_stats_update || guard_log '[紀錄警告] 無法更新本次開機統計，不影響 ART 保護流程。'
-  guard_scan || { guard_scan_failure_description; return 1; }
+  if [ "${1:-}" != scanned ]; then
+    guard_scan || { guard_scan_failure_description; return 1; }
+  fi
   guard_report
   if guard_paused; then guard_description '[已暫停] 不會取消或移除 ART 更新'; return 0; fi
   if guard_conflicts; then guard_description "[衝突] $G_ERROR"; return 1; fi

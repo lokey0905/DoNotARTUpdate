@@ -47,12 +47,13 @@ setup() {
   CONFIRM_COUNT=0
   CONFIRM_BEHAVIOR=accept
   SDK=34
+  APEX_UPDATABLE=true
   BOOT_COMPLETED=1
   : > "$base/calls"
   guard_property() {
     case "$1" in
       ro.build.version.sdk) echo "$SDK" ;;
-      ro.apex.updatable) echo true ;;
+      ro.apex.updatable) echo "$APEX_UPDATABLE" ;;
       sys.boot_completed) echo "$BOOT_COMPLETED" ;;
     esac
   }
@@ -61,6 +62,7 @@ setup() {
   sleep() { :; }
   timeout() { [ "$2" = sync ] || { echo "Unexpected external command: $*"; return 1; }; }
   guard_dump() {
+    echo x >> "$CASE_DIR/dumps"
     [ "$QUERY_FAIL" = 0 ] || return 1
     if [ -f "$CASE_DIR/cancelled" ]; then cat "$CASE_DIR/factory"; else cat "$SNAPSHOT"; fi
   }
@@ -389,7 +391,11 @@ guard_dump() {
   printf '%s\n' "$n" > "$TEST_CASE/service-count"
   if [ "$n" = 4 ]; then cat "$TEST_CASE/factory"; else echo 'synthetic query unavailable' >&2; return 1; fi
 }
-guard_command() { printf '%s\n' "$*" >> "$TEST_CASE/service-calls"; return 1; }
+guard_command() {
+  printf '%s\n' "$*" >> "$TEST_CASE/service-calls"
+  echo "cmd: Can't find service: package" >&2
+  return 255
+}
 sleep() {
   printf '%s\n' "$1" >> "$TEST_CASE/service-sleeps"
   grep '^description=' "$G_MODULE/module.prop" >> "$TEST_CASE/service-descriptions"
@@ -406,15 +412,73 @@ startup_service_loop() {
   assert_eq "$(grep -c '\[等待系統服務\]' "$CASE_DIR/service-descriptions")" 2
   assert_eq "$(grep -c '\[無法確認狀態\]' "$CASE_DIR/service-descriptions")" 2
   assert_eq "$(grep -c '\[監控中\]' "$CASE_DIR/service-descriptions")" 1
-  assert_eq "$(cat "$CASE_DIR/service-calls")" 'list staged-sessions --only-ready --only-sessionid --only-parent'
+  # The ready query runs every loop; its failure always forces a full scan.
+  assert_eq "$(sort -u "$CASE_DIR/service-calls")" 'list staged-sessions --only-ready --only-sessionid --only-parent'
+  assert_eq "$(wc -l < "$CASE_DIR/service-calls" | tr -d ' ')" 5
 }
 startup_once_mode() {
   service_startup_setup
   expect_fail env TEST_REAL_LIB="$ROOT/lib/art-guard.sh" TEST_CASE="$CASE_DIR" bash "$G_MODULE/service.sh" --once
   assert_eq "$(cat "$CASE_DIR/service-count")" 1
   [ ! -e "$CASE_DIR/service-sleeps" ]
-  [ ! -e "$CASE_DIR/service-calls" ]
+  assert_eq "$(wc -l < "$CASE_DIR/service-calls" | tr -d ' ')" 1
   grep -q '\[無法確認狀態\]' "$G_MODULE/module.prop"
+}
+service_ready_setup() {
+  service_startup_setup
+  # Every snapshot succeeds; the ready list for each loop comes from READY_n.
+  cat >> "$G_MODULE/lib/art-guard.sh" <<'MOCK'
+guard_dump() {
+  local n=0
+  [ ! -f "$TEST_CASE/service-count" ] || read -r n < "$TEST_CASE/service-count"
+  printf '%s\n' "$((n + 1))" > "$TEST_CASE/service-count"
+  cat "$TEST_CASE/factory"
+}
+guard_command() {
+  local n=0
+  [ ! -f "$TEST_CASE/service-loop" ] || read -r n < "$TEST_CASE/service-loop"
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$TEST_CASE/service-loop"
+  [ ! -f "$TEST_CASE/READY_$n" ] || cat "$TEST_CASE/READY_$n"
+  [ -f "$TEST_CASE/READY_$n" ] || cat "$TEST_CASE/READY_default"
+  # AOSP exits 1 even after printing a complete list.
+  return 1
+}
+sleep() {
+  [ "$(cat "$TEST_CASE/service-loop")" -lt 12 ] || exit 0
+}
+MOCK
+}
+service_ready_unchanged() {
+  service_ready_setup
+  printf '211439819\n1853444564\n' > "$CASE_DIR/READY_default"
+  TEST_REAL_LIB="$ROOT/lib/art-guard.sh" TEST_CASE="$CASE_DIR" bash "$G_MODULE/service.sh"
+  # Loop 1 scans, loops 2-10 see the same ready trains, loop 11 is periodic.
+  assert_eq "$(cat "$CASE_DIR/service-count")" 2
+}
+service_ready_changed() {
+  service_ready_setup
+  printf '211439819\n' > "$CASE_DIR/READY_default"
+  printf '1853444564\n211439819\n' > "$CASE_DIR/READY_4"
+  TEST_REAL_LIB="$ROOT/lib/art-guard.sh" TEST_CASE="$CASE_DIR" bash "$G_MODULE/service.sh"
+  # Loop 1, then one scan each time the ready set changes (loops 4 and 5);
+  # the periodic counter restarts at loop 5, so 12 loops contain no other scan.
+  assert_eq "$(cat "$CASE_DIR/service-count")" 3
+}
+ready_ids_parsing() {
+  guard_command() { printf '%s' "$READY_OUT"; return "$READY_RC"; }
+  READY_OUT='22
+3
+' READY_RC=1
+  assert_eq "$(guard_ready_ids)" '3 22 '
+  READY_OUT='' READY_RC=1
+  assert_eq "$(guard_ready_ids)" ''
+  READY_OUT='12' READY_RC=0
+  assert_eq "$(guard_ready_ids)" '12 '
+  READY_OUT="cmd: Can't find service: package" READY_RC=1
+  expect_fail guard_ready_ids
+  READY_OUT='12' READY_RC=255
+  expect_fail guard_ready_ids
 }
 truncated_dump() {
   sed '/Historical install sessions:/d' "$CASE_DIR/updated" > "$CASE_DIR/bad"
@@ -495,11 +559,55 @@ wrapped_child_truncated() {
 wrapped_child_boundary() {
   wrapped_child_invalid '/01] mSession/d'
 }
-orphaned_sessions() {
-  sed '/Historical install sessions:/i\Orphaned install sessions:' "$CASE_DIR/pending" > "$CASE_DIR/orphan"
+orphan_fixture() {
+  # Same shape as Redmi K30 (Android 12): a staged child whose parent is gone.
+  awk -v failed="$1" '/Historical install sessions:/ {
+      print "Orphaned install sessions:"
+      print "  Session 700:"
+      print "    appPackageName=com.google.android.extservices params.isMultiPackage=false params.isStaged=true"
+      print "    mParentSessionId=399 mChildSessionIds=[] mCommitted=true mDestroyed=false"
+      print "    mStagedSessionApplied=false mStagedSessionFailed=" failed " mStagedSessionReady=false"
+      print ""
+    } { print }' "$CASE_DIR/factory" > "$CASE_DIR/orphan"
   SNAPSHOT="$CASE_DIR/orphan"
+}
+orphaned_failed_sessions() {
+  orphan_fixture true
+  guard_cycle
+  assert_eq "$G_BUSY" 0
+  assert_eq "$G_PENDING" ''
+  [ ! -s "$CASE_DIR/calls" ]
+}
+orphaned_live_sessions() {
+  orphan_fixture false
   expect_fail guard_cycle
   [ ! -s "$CASE_DIR/calls" ]
+}
+orphaned_after_history() {
+  orphan_fixture true
+  sed -e '/^Orphaned install sessions:/d' -e '/Historical install sessions:/a\Orphaned install sessions:' \
+    "$CASE_DIR/orphan" > "$CASE_DIR/late-orphan"
+  grep -A1 'Historical install sessions:' "$CASE_DIR/late-orphan" | grep -q '^Orphaned'
+  SNAPSHOT="$CASE_DIR/late-orphan"
+  expect_fail guard_cycle
+}
+flattened_apex_rejected() {
+  for APEX_UPDATABLE in false ''; do
+    expect_fail guard_platform
+    case "$G_ERROR" in *flattened*) ;; *) return 1 ;; esac
+    SNAPSHOT="$CASE_DIR/pending"
+    expect_fail guard_cycle
+    [ ! -s "$CASE_DIR/calls" ]
+  done
+}
+cancel_snapshot_count() {
+  SNAPSHOT="$CASE_DIR/pending"
+  guard_scan
+  : > "$CASE_DIR/dumps"
+  # Installer path: one pre-scan reused by the cycle, one reread after abandon.
+  guard_cycle scanned
+  grep -qx 'install-abandon 100' "$CASE_DIR/calls"
+  assert_eq "$(wc -l < "$CASE_DIR/dumps" | tr -d ' ')" 1
 }
 stdout_timeout() {
   cp "$CASE_DIR/pending" "$CASE_DIR/timed-out"
@@ -509,12 +617,51 @@ stdout_timeout() {
   [ ! -s "$CASE_DIR/calls" ]
 }
 dump_timeout_arguments() {
+  guard_prepare_work
+  sed -n '/APEX session state:/,$p' "$CASE_DIR/factory" > "$CASE_DIR/art-part"
+  sed '/APEX session state:/,$d' "$CASE_DIR/factory" > "$CASE_DIR/installs-part"
   timeout() {
-    assert_eq "$*" '30 dumpsys -t 25 package'
-    cat "$CASE_DIR/factory"
+    printf '%s\n' "$*" >> "$CASE_DIR/dump-calls"
+    case "$*" in
+      '30 dumpsys -t 25 package installs') cat "$CASE_DIR/installs-part" ;;
+      '30 dumpsys -t 25 package com.google.android.art') cat "$CASE_DIR/art-part" ;;
+      '30 dumpsys -t 25 package com.android.art') echo 'Unable to find package: com.android.art' ;;
+      *) echo "Unexpected: $*"; return 1 ;;
+    esac
   }
   guard_dump_real > "$CASE_DIR/queried"
   cmp "$CASE_DIR/queried" "$CASE_DIR/factory"
+  assert_eq "$(wc -l < "$CASE_DIR/dump-calls" | tr -d ' ')" 3
+  SNAPSHOT="$CASE_DIR/queried"
+  guard_scan
+  assert_eq "$G_ART_STATE" factory
+  [ ! -e "$G_WORK/art-dump" ]
+}
+dump_query_failure() {
+  guard_prepare_work
+  timeout() {
+    case "$*" in *installs) echo 'Active install sessions:' ;; *) return 124 ;; esac
+  }
+  rc=0
+  guard_dump_real > /dev/null || rc=$?
+  assert_eq "$rc" 124
+  [ ! -e "$G_WORK/art-dump" ]
+}
+dump_both_art_names() {
+  guard_prepare_work
+  sed -n '/APEX session state:/,$p' "$CASE_DIR/factory" > "$CASE_DIR/art-part"
+  sed 's/com.google.android.art/com.android.art/g' "$CASE_DIR/art-part" > "$CASE_DIR/aosp-part"
+  sed '/APEX session state:/,$d' "$CASE_DIR/factory" > "$CASE_DIR/installs-part"
+  timeout() {
+    case "$*" in
+      *installs) cat "$CASE_DIR/installs-part" ;;
+      *com.google.android.art) cat "$CASE_DIR/art-part" ;;
+      *com.android.art) cat "$CASE_DIR/aosp-part" ;;
+    esac
+  }
+  guard_dump_real > "$CASE_DIR/both"
+  SNAPSHOT="$CASE_DIR/both"
+  expect_fail guard_scan
 }
 ready_false() {
   sed 's/mStagedSessionReady=true/mStagedSessionReady=false/' "$CASE_DIR/pending" > "$CASE_DIR/not-ready"
@@ -1160,6 +1307,9 @@ run 'failed diagnostic replacement preserves prior record and fails closed' quer
 run 'diagnostic destination directory is not overwritten' query_log_directory
 run 'actual service loop retries at 30 seconds and recovers' startup_service_loop
 run 'actual once entry point reports failure without waiting' startup_once_mode
+run 'unchanged ready non-ART trains do not force full scans' service_ready_unchanged
+run 'a changed ready set triggers one full scan' service_ready_changed
+run 'ready IDs accept exit 1 output and reject error text' ready_ids_parsing
 run 'truncated dump rejected' truncated_dump
 run 'finalized Samsung ART trains are not pending' finalized_sessions
 run 'finalized boundary preserves active train' finalized_with_pending
@@ -1175,9 +1325,15 @@ run 'wrapped child topology remains mandatory' wrapped_child_wrong_parent
 run 'duplicate child ID blocks mutations' wrapped_child_duplicate
 run 'truncated child list blocks mutations' wrapped_child_truncated
 run 'child list cannot continue into the next session' wrapped_child_boundary
-run 'orphaned sessions block mutations' orphaned_sessions
+run 'finished orphaned sessions are tolerated' orphaned_failed_sessions
+run 'live orphaned sessions block mutations' orphaned_live_sessions
+run 'orphaned section after history is rejected' orphaned_after_history
+run 'flattened APEX ROM is rejected before any query' flattened_apex_rejected
+run 'installer and cancel reuse the fresh snapshot' cancel_snapshot_count
 run 'stdout timeout blocks mutations' stdout_timeout
-run 'dumpsys timeout is explicitly bounded' dump_timeout_arguments
+run 'dumpsys queries only installs and ART APEX sections' dump_timeout_arguments
+run 'ART section query failure is a query failure' dump_query_failure
+run 'two ART APEX names remain ambiguous' dump_both_art_names
 run 'not-ready is not reboot-ready' ready_false
 run 'cancel confirmed by reread' cancel_complete
 run 'cancel retries bounded, no uninstall' cancel_unconfirmed

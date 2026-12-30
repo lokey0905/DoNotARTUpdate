@@ -1,5 +1,21 @@
 # Changelog
 
+## 未發布
+
+### v2.2.2-test1
+
+- 拒絕安裝於 `ro.apex.updatable` 不是 `true` 的 flattened APEX ROM（Mi A2、紅米 Note 8T 等），明確說明 ART 只隨系統 OTA 更新、本模組不需要；不再顯示誤導的解析失敗。已安裝的背景服務在此類 ROM 顯示「不支援」後結束。
+- 查詢改為 `dumpsys package installs` 加上 ART APEX 的套件查詢，不再取整份 `dumpsys package`；NOTHING A142、Redmi K30 5G 實機比對解析結果與整份快照相同。
+- 安裝與取消流程沿用剛取得的快照，移除兩次重複查詢；背景服務持有鎖時安裝等待最多約 20 秒，不直接失敗。
+- 修正背景監控在 ready 非 ART 交易存在時，或 `list staged-sessions` 回傳 1 時（AOSP 行為，A55、NOTHING、K30 皆是），每 30 秒都完整查詢的問題；改為 ready 集合改變時才提早查詢。
+- 已失敗／完成的孤兒交易不再阻擋安裝與處理（Redmi K30 5G 實例）；進行中的孤兒交易仍停止處理。
+- 從 2.1.x 升級時重新啟用舊版停用的 modulemetadata overlay；移除在 post-fs-data 階段執行、實際無效的 `uninstall.sh`。
+- 136 項隔離測試通過。實機（測試版 `v2.2.2-test1`）：
+  - Mi 11 Lite / Android 13 同機比較：舊版每次掃描 8–15 秒，新版 0.23–0.35 秒；安裝時遇到背景服務持鎖，等待後完成（舊版會直接失敗）。觸發 Google Play 系統更新（94 MB）後，ART 交易出現 5 秒內偵測、8 秒內確認取消；按 Play「立即重新啟動」後 ART 仍為出廠 331711080。
+  - NOTHING A142 / Android 16（KernelSU）：觸發 Google Play 系統更新（110 MB，含 `com.google.android.art`），父交易 ready 後 30 秒內偵測並取消，3 秒確認完成；重開機後 ART 仍為出廠 360910040。
+  - Redmi K30 5G / Android 12（Magisk）：原本因孤兒交易無法安裝，現可安裝；兩個 ready 非 ART 交易不再造成每 30 秒完整查詢。
+  - 三台安裝皆在 2–3 秒內完成（無待處理交易時）。
+
 ## 2.2.1
 
 - 背景監控首次成功掃描前，前兩次 PackageManager 查詢失敗顯示「等待系統服務」，仍每 30 秒重試；第三次起顯示「無法確認狀態」。成功掃描後不再使用啟動等待提示，真正解析錯誤與其他錯誤立即回報。

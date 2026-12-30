@@ -1,10 +1,11 @@
+#MAGISK
 #!/system/bin/sh
 
 SKIPUNZIP=0
 . "$MODPATH/lib/art-guard.sh"
 guard_init "$MODPATH"
 
-ui_print '- Do Not ART Update v2.2.1'
+ui_print '- Do Not ART Update v2.2.2-test1'
 ui_print '- 預設取消 ART 更新交易，並在檢查通過後嘗試解除已套用更新。'
 ui_print '- 取消父交易也會取消同批其他 Mainline 更新；不自動重開機。'
 
@@ -19,24 +20,41 @@ for flag in monitor_only disable_session_guard disable_auto_restore; do
 done
 
 set_perm_recursive "$MODPATH/lib" 0 0 0755 0644
-for script in post-fs-data.sh service.sh action.sh uninstall.sh; do
+for script in post-fs-data.sh service.sh action.sh; do
   set_perm "$MODPATH/$script" 0 0 0755
 done
 set_perm "$MODPATH/module.prop" 0 0 0644
 
-# Inspect before recommending a reboot: apexd can activate a ready update
-# before this module's first service invocation.
-if ! guard_lock; then
-  guard_cleanup
-  abort "! $G_ERROR 請待其他操作結束後再安裝。"
+# v2.1.x disabled this overlay with `pm disable-user` and relied on an
+# uninstall.sh that runs at post-fs-data, before PackageManager exists, so it
+# never re-enabled it. 2.2+ does not use the overlay; restore it here.
+overlay=com.google.android.overlay.modules.modulemetadata.forframework
+if pm list packages -d 2>/dev/null | grep -qx "package:$overlay"; then
+  if pm enable --user 0 "$overlay" >/dev/null 2>&1; then
+    ui_print '- 已重新啟用舊版（2.1.x）停用的 modulemetadata overlay。'
+  else
+    ui_print "! 無法重新啟用 $overlay；請手動執行 pm enable --user 0 $overlay"
+  fi
 fi
+
+# Inspect before recommending a reboot: apexd can activate a ready update
+# before this module's first service invocation. The running service holds the
+# lock only for one scan, so wait briefly instead of failing the install.
+tries=0
+until guard_lock; do
+  guard_cleanup
+  tries=$((tries + 1))
+  [ "$tries" -lt 10 ] || abort "! $G_ERROR 請待其他操作結束後再安裝。"
+  [ "$tries" != 1 ] || ui_print '- 背景監控正在執行，等待操作鎖釋放…'
+  sleep 2
+done
 if ! guard_scan; then
   install_error="$G_ERROR"
   guard_cleanup
   abort "! $install_error"
 fi
 install_rc=0
-guard_cycle || install_rc=$?
+guard_cycle scanned || install_rc=$?
 install_error="$G_ERROR"
 guard_cleanup
 if [ "$install_rc" != 0 ]; then

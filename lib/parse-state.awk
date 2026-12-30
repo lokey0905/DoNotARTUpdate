@@ -127,9 +127,12 @@ function unnamed_draft(id,    p) {
         next
     }
     if ($0 ~ /^[[:space:]]*Orphaned install sessions:$/) {
-        fail("orphaned install sessions require inspection")
+        # Sessions whose parent is gone. Parse them like active ones: a failed,
+        # applied or destroyed orphan is skipped, and any other orphan fails
+        # the parent-child link check below.
         flush_session()
-        in_sessions = 0
+        if (!seen_sessions || seen_end || seen_orphans++) fail("unexpected orphaned session section")
+        in_sessions = 1
         next
     }
     if (in_sessions && $0 ~ /^[[:space:]]*(Active )?(Child )?Session [0-9]+:$/) {

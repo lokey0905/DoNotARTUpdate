@@ -10,6 +10,11 @@ Magisk / KernelSU / APatch 模組，目標是降低 ART Mainline 更新造成 LS
 > 取消父交易也會取消同批其他 Mainline 更新，包含安全修補；還原 ART 不保證修復所有 hook 問題，也可能造成 bootloop。
 > 安裝前應備份資料，並確認 recovery 救援方式。不建議直接部署到唯一的日用手機。
 
+> [!IMPORTANT]
+> **僅支援可線上更新 APEX 的 ROM（`ro.apex.updatable=true`）。**
+> 部分 ROM（例如 Mi A2 / Android 13、紅米 Note 8T / Android 12 的部分 ROM）使用 flattened APEX：ART 直接位於 `/system/apex/com.android.art` 目錄，`ro.apex.updatable` 為 `false` 或未設定。
+> 這類 ROM 的 ART 無法經 Google Play 系統更新替換，只會隨完整系統 OTA 更新，本模組既無法運作也不需要；安裝時會直接拒絕並說明原因。
+
 > [!CAUTION]
 > 不可併用 ART 降版／移除模組。已知衝突為 `zwajton/ART-downgrade`（`ART_Uninstall`）與 `ART_fix`。
 > 同時檢查 `/data/adb/modules` 與 `/data/adb/modules_update`，啟用中的衝突模組會阻止操作。
@@ -31,12 +36,16 @@ Magisk / KernelSU / APatch 模組，目標是降低 ART Mainline 更新造成 LS
 
 ### 監控與取消
 
-- 每 30 秒查詢 ready parent IDs；每 10 輪進行完整查詢。查詢失敗則提早完整查詢。
+- 每 30 秒查詢 ready parent IDs；每 10 輪（約 5 分鐘）進行完整查詢。ready ID 集合改變或查詢失敗時提早完整查詢。
+- 非 ART 的 ready 交易常停留到重開機；集合不變時不重複完整查詢，避免每 30 秒產生大量 PackageManager 負載。
+- `list staged-sessions` 在 AOSP 即使成功列出也回傳 1；以輸出是否只含數字判斷成功，不看退出碼。
 - ID 快速查詢只用來安排掃描時機，不能拿空輸出證明沒有更新。
-- 完整查詢只取一次 `dumpsys package` 快照，共用解析 Active / Factory 與 PackageInstaller 交易。
+- 完整查詢只取 `dumpsys package installs`（交易）與 `dumpsys package <ART APEX>`（Active / Factory / apexd 狀態），不取整份 `dumpsys package`。NOTHING A142 由約 94,600 行降為約 7,900 行，Redmi K30 5G 由約 47,100 行降為約 2,100 行，解析結果與整份快照相同。
+- 已完成、失敗或取消的孤兒交易（`Orphaned install sessions`）不阻擋處理；仍在進行中的孤兒交易視為父子關係損壞並停止。
 - 支援 `mStagedSession*` 與 `mSession*` 狀態欄位；檢查必要布林值、父子連結、非 ART 交易及歷史父交易。
 - 取消指令成功不等於取消完成。重新查詢三次，未確認則保留異常狀態；同一開機、同一 session 最多提出三次請求。
-- 安裝時立即執行一次完整處理，避免已有 ready 更新直到下次啟動服務才被發現。
+- 安裝時立即執行一次完整處理，避免已有 ready 更新直到下次啟動服務才被發現；預檢快照直接沿用，不重複查詢。背景服務持有鎖時最多等待約 20 秒。
+- 從 2.1.x 升級時，若 `com.google.android.overlay.modules.modulemetadata.forframework` 仍是停用狀態，安裝程式會重新啟用（2.1.x 以此阻擋更新，2.2 起不再使用；舊版 `uninstall.sh` 在 PackageManager 啟動前執行，無法恢復它）。
 - 持續背景監控在下次開機啟動；安裝完成到重開機之前仍有新交易進入的空窗。
 
 這仍是盡力攔截：輪詢與重開機有競態，無法保證百分之百阻擋，也不阻止下載或 ROM OTA 更新。
@@ -148,7 +157,7 @@ bash tests/test-guard.sh
 
 ## 線上更新與版本
 
-目前正式版為 `v2.2.1` / `versionCode=223`，高於 2.2.0 正式版與先前測試版。
+本機測試版為 `v2.2.2-test1`，沿用 `versionCode=223`，未變更正式版 `v2.2.1` 的更新來源。
 `module.prop` 的 `updateJson` 指向 GitHub `main/update.json`，供 Magisk 等支援此格式的管理器檢查更新。更新設定提供版本、Release ZIP 與變更紀錄連結，不會由模組自行下載安裝。
 正式版 ZIP 發布於 [GitHub Releases](https://github.com/lokey0905/DoNotARTUpdate/releases)，資產名稱為 `DoNotARTUpdate.zip`。
 打包時必須包含 `lib/`；它是所有入口共用的必要程式。

@@ -1,6 +1,6 @@
 id=DoNotARTUpdate
 name=Do Not ART Update
-version=v2.2.1
+version=v2.2.2-test1
 versionCode=223
 author=lokey0905
 updateJson=https://raw.githubusercontent.com/lokey0905/donnotARTUpdate/main/update.json
